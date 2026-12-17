@@ -2,7 +2,13 @@
 
 How do people choose between two options in under a second, and what changes when they are told to hurry?
 
-This project fits a **Linear Ballistic Accumulator (LBA)** to 23,848 real decisions, finds out why a first version of the model was wrong, fixes it, and tests the fix on data the model has not seen.
+This project fits a **Linear Ballistic Accumulator (LBA)** to 23,848 real decisions, finds out why a first version was wrong, fixes it, and tests the fix on unseen data.
+
+**In short**
+
+- **The fix works.** On unseen sessions, the final model gives what people actually did about **43% more probability**, on average, than the first version. It wins for all three people, in all 15 tests.
+- **It does more than a standard classifier.** It predicts the answers as well as logistic regression (87% correct), and also how long they take.
+- **Hurrying costs more than care.** Under time pressure, the evidence people use gets worse too.
 
 ![Animation of two accumulators racing to a threshold, for an easy and a hard stimulus](figures/race.gif)
 
@@ -16,13 +22,30 @@ Three people judged whether squares of black and white pixels were "dark" or "li
 
 ![Bar chart of held-out score for the five models](figures/model_comparison.png)
 
-| Model | Parameters | BIC (lower is better) | Held-out log-likelihood per trial |
+| Model | Parameters | BIC (lower is better) | Score on unseen sessions (higher is better) |
 |---|---:|---:|---:|
 | 1. Original: one fit for everyone | 10 | −2,596 | 0.047 |
 | 2. Separate fit per person | 30 | −5,038 | 0.086 |
 | 3. + occasional lapses | 36 | −5,665 | 0.100 |
 | 4. + drift depends on the stimulus | 33 | −17,788 | 0.348 |
 | 5. + instructions change evidence too | 42 | **−20,227** | **0.403** |
+| Check: model 5 with a free drift per brightness bin | 90 | −19,275 | 0.391 |
+
+The score is the average log-likelihood per trial. Only differences matter: 0.356 between models 5 and 1 means e^0.356 ≈ 1.43 times the probability density, hence the 43%.
+
+**Is the win consistent?** Leaving out two of each person's ten sessions at a time gives 15 tests. Model 5 scores higher than every other model in all of them ([all scores](results/held_out_by_fold.csv)).
+
+### Against a standard baseline
+
+Logistic regression on brightness and instruction cannot predict times, so this comparison uses the answers only:
+
+| Predicting the answer on unseen sessions | Correct | Log-likelihood per trial |
+|---|---:|---:|
+| Original model | 71.4% | −0.599 |
+| Logistic regression | 87.3% | −0.318 |
+| Final model | 87.3% | **−0.312** |
+
+Here the two are about equal. The race model is worth having because the same parameters also predict the response times, and each one has a meaning.
 
 ## What was wrong with the first model
 
@@ -38,27 +61,9 @@ Its overall response-time histograms looked good, which hid two problems.
 
 ## A choice I made: the S-curve
 
-In models 4 and 5, the average drift toward "light" is a logistic function of brightness *x*:
+In models 4 and 5, the drift toward "light" follows an S-shaped (logistic) curve in brightness: it changes fastest where squares are ambiguous and levels off where they look clearly black or white.
 
-$$v_{\text{light}}(x) = v_{\text{black}} + (v_{\text{white}} - v_{\text{black}}) \cdot \frac{1}{1 + e^{-(x - \text{midpoint})/\text{width}}}, \qquad v_{\text{dark}}(x) = 1 - v_{\text{light}}(x)$$
-
-Brightness matters most near the midpoint, where squares are ambiguous, and levels off where they already look clearly black or white.
-
-This curve is my own choice, not part of the standard LBA. The authors of rtdists, for example, [fit these data](https://github.com/rtdists/rtdists/blob/master/vignettes/reanalysis_rr98.Rmd) with a separate drift for each of five brightness bins. To check that the curve does not force a shape on the data, I refitted model 5 with a free drift for each of 11 bins. The free drifts follow nearly the same curve, shown here for person `nh` with accuracy stressed:
-
-| Brightness (middle of bin) | 1 | 7 | 10 | 13 | 16 | 19 | 22 | 31 |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Free drift | −0.16 | −0.11 | −0.01 | 0.21 | 0.54 | 0.91 | 1.06 | 1.16 |
-| S-curve | −0.18 | −0.14 | −0.05 | 0.18 | 0.58 | 0.92 | 1.07 | 1.14 |
-
-The S-curve also predicts unseen sessions better, with fewer than half the parameters:
-
-| Drift in model 5 | Parameters | BIC | Held-out log-likelihood per trial |
-|---|---:|---:|---:|
-| Free for each bin | 90 | −19,275 | 0.391 |
-| S-curve | 42 | **−20,227** | **0.403** |
-
-A likely reason is that the curve uses the exact brightness, while a bin treats its three levels as identical, even near the midpoint where answers change quickly.
+This is my choice, not part of the standard LBA. The authors of rtdists, for example, [fit these data](https://github.com/rtdists/rtdists/blob/master/vignettes/reanalysis_rr98.Rmd) with a separate drift for each of five brightness bins. As a check, I refitted model 5 with a free drift for each of 11 bins. The free drifts follow nearly the same curve ([fitted values](results/parameters.csv)) and predict slightly worse, with more than twice the parameters.
 
 ## What the final model says
 
@@ -81,16 +86,8 @@ Within each model the data constrain `t0` well, yet the two models disagree. The
 
 - **Likelihood.** The density of "answer A at time t" has a closed form: A finishes at `t` and B has not finished yet. See [`model.py`](src/lba/model.py).
 - **Fitting.** Maximum likelihood from several starting points. See [`fit.py`](src/lba/fit.py).
-- **Validation.** 5-fold cross-validation that holds out whole sessions, for the reason below.
+- **Validation.** 5-fold cross-validation that holds out whole sessions. With random trials, the model would already have seen part of the session it is tested on (Section 4.3 of the [PDF](docs/companion.pdf)).
 - **Tests.** They check the formulas against numerical integration and simulation, and check that fitting simulated data recovers the parameters that generated it.
-
-### Why I hold out whole sessions
-
-The more common choice is to hold out trials at random. I tried it, and every model gets a higher score. I still don't use it, because the models are exactly the same: only the question becomes easier.
-
-One participant shows why. In the first session, when asked to be accurate, they typically took about 1.04 seconds to answer. In every later session it was between 0.54 and 0.74 seconds. With random splits, most of that slow session is used for fitting, so the model already knows how slow they were before it is tested on the rest of the same session. It only has to fill in the gaps.
-
-With whole sessions held out, the model has to predict that slow session from the others alone, just as it would for a session that has not happened yet. That is harder, so the scores are lower, but it is the question I care about. The ranking of the models is the same either way.
 
 ## Data
 
@@ -100,16 +97,17 @@ The data are from Experiment 1 of Ratcliff & Rouder (1998), distributed as `rr98
 
 ```bash
 pip install -e ".[dev]"
-pytest                             # a few seconds
-python scripts/run_analysis.py     # all fits and figures, about a minute on 12 cores
+pytest                             # under a minute
+python scripts/run_analysis.py     # all fits and figures, about two minutes on 12 cores
 python scripts/make_animation.py   # the animation, needs ffmpeg
 ```
 
 ```
-src/lba/    data.py   download and load the trials
-            model.py  the race: formulas and simulator
-            fit.py    the five models and the S-curve check, fitting and scoring
-            plots.py  figures
+src/lba/    data.py      download and load the trials
+            model.py     the race: formulas and simulator
+            fit.py       the five models and the S-curve check, fitting and scoring
+            baseline.py  logistic regression, for comparison
+            plots.py     figures
 scripts/    run everything, make the animation
 docs/       mathematical companion (LaTeX and PDF)
 results/    scores and fitted parameters as CSV
@@ -117,7 +115,7 @@ results/    scores and fitted parameters as CSV
 
 ## Credits
 
-This builds on an undergraduate research project by **Haley Daniel**, supervised by Guido Mazzuca. Haley derived the response-time distributions, implemented the first model in Python and compared it with these data ([project post](https://gmazzuca.github.io/blog/2026/LBA_model/)). The stimulus-dependent models, cross-validation and `t0` analysis were added in this repository.
+This builds on an undergraduate research project by **Haley Daniel**, supervised by Guido Mazzuca. Haley derived the response-time distributions, implemented the first model in Python and compared it with these data ([project post](https://gmazzuca.github.io/blog/2026/LBA_model/)). The stimulus-dependent models, cross-validation, baseline and `t0` analysis were added in this repository.
 
 **References**
 
