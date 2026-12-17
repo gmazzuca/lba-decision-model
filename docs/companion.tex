@@ -17,7 +17,6 @@
 \newcommand{\E}{\mathbb{E}}
 \newcommand{\PP}{\mathbb{P}}
 \newcommand{\KL}{\mathrm{KL}}
-\newcommand{\gap}{\mathrm{gap}}
 
 \title{Modeling fast decisions as a race\\[4pt]\large A mathematical companion to the code}
 \author{Guido Mazzuca}
@@ -27,25 +26,25 @@
 \maketitle
 
 \noindent
-This document explains the mathematics behind the repository. It serves as a companion file to understand the ideas and the process behind the cose. In Section \ref{sec:experiment}, we explain the experiment we want to model,  in Section \ref{sec:model} we introduce the Linear Balistic Accumulator (LBA) model, in  Section~\ref{sec:fit} we explain the fitting process and in Section \ref{sec:score} how we evaluated it.
+This document explains the mathematics behind the repository. It serves as a companion file to understand the ideas and the process behind the code. In Section \ref{sec:experiment}, we explain the experiment we want to model, in Section \ref{sec:model} we introduce the Linear Ballistic Accumulator (LBA) model, in Section~\ref{sec:fit} we explain the fitting process and in Section \ref{sec:score} how we evaluated it.
 Function names in \code{typewriter} refer to \code{src/lba/model.py}
 and \code{src/lba/fit.py}. The first version of this model, including a derivation of the
 response-time distributions, was the undergraduate research project of Haley Daniel.
 
 \section{The experiment}
 \label{sec:experiment}
-In \cite{RR98} Ratcliff and Rouder conducted the following experiment. They asked three people to judge whether squares of black and white pixels ware ``dark'' or ``light''. They also asked them to focus on two different aspects: speed vs accuracy. I.e. they asked the to be as precise as possible or as fast as possible. The collected data has the following form. Each square $i$ has a brightness
+In \cite{RR98} Ratcliff and Rouder conducted the following experiment. They asked three people, all undergraduate students \cite[p.~350]{RR98}, to judge whether squares of black and white pixels were ``dark'' or ``light''. They also asked them to focus on two different aspects: speed vs.\ accuracy, i.e.\ they asked them to be as precise as possible or as fast as possible. The collected data has the following form. Each square $i$ has a brightness
 $x_i\in\{0,\dots,32\}$ (from black to white), an instruction (speed or accuracy), an answer, and a
 response time $r_{t,i}$ in seconds. After removing the trials flagged as outliers,
 $N=23{,}848$ trials remain, with $0.2\le r_{t,i}\le2.5$.
 
 \section{The model}\label{sec:model}
 
-First, we want to model how a person decide whether a square is ``dark'' or ``light''. We
-imagine that two stimulai accumulators race inside their head, one for each answer, and that the first to
-reach a threshold decides (Figure~\ref{fig:race}). The goal of this section is to extract information, i.e. the probability density function (pdf) and the cumulative distribution, for the response time of each person. We do this in four steps: first one accumulator alone and compute the probability density function of the time that it takes to reach the given threshold, we then introduce the race mechanism, the effect of the brightness of the square, and finally the occasional accidental answer.
+First, we want to model how a person decides whether a square is ``dark'' or ``light''. We
+imagine that two stimulus accumulators race inside their head, one for each answer, and that the first to
+reach a threshold decides (Figure~\ref{fig:race}). The goal of this section is to compute the probability density function (pdf) and the cumulative distribution for the response time of each person. We do this in four steps: first we consider only one accumulator and compute the probability density function of the time that it takes to reach the given threshold, we then introduce the race mechanism, the effect of the brightness of the square, and finally we model the occasional accidental answer.
 
-\subsection{One accumulator}
+\subsection{One accumulator}\label{sec:one}
 
 In the Linear Ballistic Accumulator (LBA) of Brown and Heathcote~\cite{BH08}, each possible answer
 has an accumulator that collects evidence for it. On every trial, independently,
@@ -117,22 +116,22 @@ We notice that with probability $\Phi(-v/s)$ the drift is negative and the accum
 \end{remark}
 
 \noindent
-This remark will matter in the next section, where it can happen that nobody wins the race. Both formulas are in \code{finishing\_time\_pdf\_cdf}.
+These formulas are used in the code for the function \code{finishing\_time\_pdf\_cdf}.
 
-\subsection{The race}
+\subsection{The race}\label{sec:race}
 
-Now let two independent accumulators race, one for ``dark'' and one for ``light''. They share $s$,
-$A$ and $b$, but each has its own mean drift. Suppose that we observed a certain answer at time
+Now let two independent accumulators race, one for ``dark'' and one for ``light''. They share the parameters $s$,
+$A$ and $b$, but each has its own mean drift $v_{\text{light}},v_{\text{dark}}$. Suppose that we observed a certain answer at time
 $r_t$. We call $w$ (winner) the accumulator of that answer and $l$ (loser) the other one. Their
 finishing times are $T_w$ and $T_l$, with the convention that $T=\infty$ if an accumulator never
 finishes. The model then answers at time
 \[
-  R=t_0+\min(T_w,T_l).
+  R=t_0+\min(T_w,T_l)\,,
 \]
+where $t_0$ is another parameter that we need to fit to the data and corresponds to the ``buffering'' time, i.e.\ the short amount of time the brain needs to process the information.
 We want the probability density of this answer at time $r_t$. We first write the probability we are
 interested in, and then compute it.
 
-\paragraph{Which probability?}
 By Remark~\ref{rem:never}, each accumulator can fail to finish. Sometimes this happens to both of them
 on the same trial: nobody wins, and the model gives no answer at all. But every trial in our data has
 an answer, so such a trial could never be in the data. We must therefore ask what the model predicts
@@ -146,8 +145,7 @@ accumulators are independent, so both fail to finish with probability $\Phi(-v_w
   \PP\bigl(\min(T_w,T_l)<\infty\bigr)=1-\Phi(-v_w/s)\,\Phi(-v_l/s).
 \]
 
-\paragraph{Computing it.}
-Let $t=r_t-t_0$ be the time spent deciding, and take $t>0$. The answer is $w$ by time $r_t$
+We can now compute this probability. Let $t=r_t-t_0$ be the time spent deciding, and take $t>0$. The answer is $w$ by time $r_t$
 exactly when $T_w\le t$ and $T_w<T_l$. If this happens then somebody has finished, so conditioning
 only means dividing by the probability above:
 \begin{align*}
@@ -165,41 +163,48 @@ Differentiating with respect to $r_t$ gives the density we were looking for:
   g(r_t)=\frac{f(t;v_w)\,\bigl[1-F(t;v_l)\bigr]}{1-\Phi(-v_w/s)\,\Phi(-v_l/s)}
   \quad\text{if }t=r_t-t_0>0,\qquad g(r_t)=0\text{ otherwise.}
 \end{equation}
-In words: the winner finishes now, the loser has not finished yet, and we only count the races that
+This is the probability density that the winner finishes at $r_t$ while the loser has not finished yet, where we only count the races that
 somebody wins. The second case says that nobody can answer before $t_0$.
 
-As a check, integrate $g$ over all times and add the two possible answers. The numerators give the
-probability that somebody finishes, which is exactly the denominator, so the total is~1. Without the
-denominator it would be less than~1. The function \code{race\_pdf} computes \eqref{eq:race}, with both
+We coded this in the function \code{race\_pdf}, which computes \eqref{eq:race}, with both
 $f$ and $F$ taken from Proposition~\ref{prop:single}.
 
-\subsection{How the stimulus enters}
+\subsection{Taking care of the intensity}\label{sec:stimulus}
 
-So far the mean drifts were just two numbers. But what the person sees must matter: a nearly white
+In the previous section, we assumed that the mean drifts $v_{\text{light}},v_{\text{dark}}$ were just two numbers. Now, we want to take into consideration the intensity of the visual stimuli: a nearly white
 square should push quickly toward ``light'', a nearly black one toward ``dark'', and a gray one should
 leave the race open. We therefore let the mean drift toward ``light'' grow with the brightness along a
-logistic (S-shaped) curve, and make the two mean drifts sum to one (\code{drift\_light}):
+logistic (sigmoid) curve, and make the two mean drifts sum to one (\code{drift\_light}):
 \begin{equation}\label{eq:drift}
   v_{\text{light}}(x)=v_{\text{black}}+\frac{v_{\text{white}}-v_{\text{black}}}
-     {1+e^{-(x-m)/w}},\qquad v_{\text{dark}}(x)=1-v_{\text{light}}(x).
+     {1+e^{-(x-m)/\lambda}},\qquad v_{\text{dark}}(x)=1-v_{\text{light}}(x)\,,
 \end{equation}
+where $v_{\text{black}},v_{\text{white}},m,\lambda$ are all parameters that we need to fit to the data.
 
-\emph{Why they sum to one.} Multiplying $v_{\text{light}}$, $v_{\text{dark}}$, $s$, $A$ and $b$ by
-the same constant leaves every finishing time unchanged, so the data cannot determine the overall
-scale. Fixing the sum removes this freedom.
+\begin{remark}[Why $v_{\text{dark}}(x)+v_{\text{light}}(x)=1$]
+  We fix the sum to one because otherwise we would have an identifiability problem: multiplying
+$v_{\text{light}}$, $v_{\text{dark}}$, $s$, $A$ and $b$ by the same constant leaves every finishing time
+unchanged, so the data cannot determine the overall scale. This is the convention that Brown and
+Heathcote use for the LBA with two answers~\cite[p.~161]{BH08}. The diffusion model of Ratcliff and
+Rouder has the same problem, and they solve it by fixing the noise within a trial to
+$0.1$~\cite[p.~352]{RR98}.
+\end{remark}
 
-\emph{Why a logistic curve.} This is a modeling choice, not part of the standard LBA. A common
+\begin{remark}[Why the sigmoid]
+  This is a \textbf{modeling choice}, not part of the standard LBA. A common
 alternative gives each brightness bin its own free drift. That version has 90 parameters instead of
-42, yields nearly the same curve, and predicts slightly worse (Table~\ref{tab:results}).
+42, yields nearly the same curve, and predicts slightly worse (see \code{README.md}).
+\end{remark}
 
-\subsection{Lapses}
+\subsection{Lapses}\label{sec:lapses}
 
 People sometimes get distracted or press a key by accident, and no race describes those answers. So we
-add a last ingredient: with a small probability $\pi$, a trial is a lapse, that is, a random answer at
+add a last ingredient: with a small probability $\varepsilon$, a trial is a lapse, that is, a random answer at
 a random time in the observed range. The final density of trial $i$ is (\code{trial\_density})
 \begin{equation}\label{eq:mixture}
-  p_i=(1-\pi)\,g(r_{t,i})+\pi\cdot\frac{1}{2\,(2.5-0.2)} .
+  p_i=(1-\varepsilon)\,g(r_{t,i})+\varepsilon\cdot\frac{1}{2\,(2.5-0.2)}\,,
 \end{equation}
+where again $\varepsilon$ is a parameter that we need to fit.
 Without lapses, \eqref{eq:race} would force $t_0$ below the single fastest response, so one
 accidental key press would fix a parameter for thousands of trials.
 
@@ -210,51 +215,66 @@ considers them, once its parameters are known.
 
 The parameters are not known, so we have to find them from the data. The idea is simple: among all
 possible values, we choose those that make the observed answers and times as likely as possible. We
-first list the versions of the model that we compare, and then explain how the search is done.
+first list the parameters, then explain how the search is done, and finally say which other models
+appear in the code.
 
-\subsection{The models compared}
+\subsection{The parameters}\label{sec:parameters}
 
-Write $\gap=b-A$ for the distance between the highest starting point and the threshold.
-Each model adds an idea to the previous one.
+Each person is fitted separately. Table~\ref{tab:parameters} lists everything we fit, with the section
+where each parameter was introduced.
 
 \begin{table}[h]
 \centering\small
-\begin{tabular}{@{}llp{6.1cm}r@{}}
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{@{}llllc@{}}
 \toprule
-Model & Fitted to & Parameters that differ between speed and accuracy & Number\\
+Parameter & In the code & What it represents & Introduced in & Values\\
 \midrule
-1. Original & everyone together & all of $v_{\text{correct}},s,A,\gap,t_0$ & 10\\
-2. Per person & each person & all of the above & 30\\
-3. + lapses & each person & all of the above, and $\pi$ & 36\\
-4. + stimulus & each person & $A,\gap$ \ (response caution) & 33\\
-5. + evidence & each person & $A,\gap$ and $v_{\text{black}},v_{\text{white}},s$ & 42\\
+$v_{\text{black}}$ & \code{v\_black} & mean drift toward ``light'' for the darkest squares & \S\ref{sec:stimulus}, \eqref{eq:drift} & 2\\
+$v_{\text{white}}$ & \code{v\_white} & mean drift toward ``light'' for the lightest squares & \S\ref{sec:stimulus}, \eqref{eq:drift} & 2\\
+$s$ & \code{s} & trial-to-trial standard deviation of the drift & \S\ref{sec:one} & 2\\
+$A$ & \code{A} & highest possible starting point & \S\ref{sec:one} & 2\\
+$b-A$ & \code{gap} & distance from highest start to threshold $b$ & \S\ref{sec:one} & 2\\
+\addlinespace
+$m$ & \code{midpoint} & brightness at the midpoint of the drift curve & \S\ref{sec:stimulus}, \eqref{eq:drift} & 1\\
+$\lambda$ & \code{width} & how gradually the drift changes around $m$ & \S\ref{sec:stimulus}, \eqref{eq:drift} & 1\\
+$t_0$ & \code{t0} & time not spent on deciding, in seconds & \S\ref{sec:race} & 1\\
+$\varepsilon$ & \code{p\_guess} & probability that a trial is a lapse & \S\ref{sec:lapses}, \eqref{eq:mixture} & 1\\
+\midrule
+\multicolumn{4}{@{}l}{Total per person} & 14\\
 \bottomrule
 \end{tabular}
-\caption{The models. In models 4 and 5, the midpoint $m$, width $w$, $t_0$ and $\pi$ are shared by
-the two instructions. Model 5 has 14 parameters per person.}
+\caption{The fitted parameters. ``Values'' is 2 when speed and accuracy instructions get separate
+values, and 1 when they share the same one.}
+\label{tab:parameters}
 \end{table}
 
-Models 1--3 ignore the stimulus: the mean drift is $v_{\text{correct}}$ for the correct answer and
-$1-v_{\text{correct}}$ for the other. ``Correct'' means that the answer matched the hidden source of
-the square. Given the source, (correct or not, time) and (dark or light, time) are the same event, so
-the likelihoods of all models can be compared directly.
+The first five parameters may differ between the two instructions: $A$ and $b-A$ describe how cautious
+the person is, while $v_{\text{black}}$, $v_{\text{white}}$ and $s$ describe the evidence they use. The
+other four are the same under both instructions. This gives $5\cdot2+4=14$ numbers per person, and 42 for
+the three people.
+
+Two quantities of Section~\ref{sec:model} are not in the table because they follow from the others.
+We fit $b-A$ instead of $b$, since keeping it positive guarantees $b>A$, and
+$v_{\text{dark}}(x)=1-v_{\text{light}}(x)$.
 
 \subsection{Maximum likelihood}
 
-Trials are treated as independent given the parameters $\theta$ and the conditions. We maximize
+Let $\theta$ be the 14 parameters of one person. Given $\theta$ and the conditions, we treat the trials
+of that person as independent, and maximize
 \begin{equation}\label{eq:loglik}
   \ell(\theta)=\sum_i\log\max\bigl(p_i(\theta),10^{-12}\bigr),\qquad
   \hat\theta=\arg\max_\theta\,\ell(\theta).
 \end{equation}
-The floor only guards against $\log 0$. In models with lapses it is never active, since
-$p_i\ge\pi/4.6$ and $\pi\ge10^{-4}$.
+The floor only guards against $\log 0$. Here it is never active, since
+$p_i\ge\varepsilon/4.6$ and we impose $\varepsilon\ge10^{-4}$.
 
 There is no closed-form solution, so \code{fit} maximizes numerically:
 \begin{enumerate}\itemsep0pt
   \item Each parameter has a lower and an upper bound and is rescaled to $[0,1]$, so that the
         optimizer sees all of them on comparable scales.
-  \item The bounded quasi-Newton method L-BFGS-B minimizes $-\ell(\theta)/n$, with gradients
-        from finite differences.
+  \item The bounded quasi-Newton method L-BFGS-B minimizes $-\ell(\theta)/n$, where $n$ is the
+        number of trials, with gradients from finite differences.
   \item $\ell$ is not concave and may have several local maxima. We therefore start from a default
         guess and from random perturbations of it (4 starts for the reported fits, 2 inside
         cross-validation) and keep the best result.
@@ -262,62 +282,123 @@ There is no closed-form solution, so \code{fit} maximizes numerically:
 This does not guarantee the global maximum. As a check, one of the tests simulates a person with
 known parameters and verifies that the fit recovers the main ones.
 
-\section{Scoring}\label{sec:score}
+\subsection{Other models in the code}\label{sec:others}
 
-We now have several fitted models, and we want to know which one describes people best. We first define
-the score, then explain why it is a sensible one, then why it must be computed on trials the model has
-not seen, and finally look at the results and at what they do not tell us.
+The model of this document is called \code{"+~evidence"} in \code{fit.py}. The list \code{MODELS} in the
+same file contains five more: four simpler versions (\code{"original"}, \code{"per person"},
+\code{"+~lapses"} and \code{"+~stimulus"}) and one with a free drift for each brightness bin
+(\code{"free drifts"}). We keep them in the code only for comparison, and \code{README.md} reports how all
+six perform, by the score of Section~\ref{sec:score} and by
+$\mathrm{BIC}=d\log N-2\,\ell(\hat\theta)$, where $d$ is the number of parameters. In this document we
+use only \code{"original"}, as a reference point for the score: it has a single set of parameters for
+all three people and ignores the brightness of the square.
 
-\subsection{The score}
+\section{Evaluation of the model}\label{sec:score}
 
-The trials of each person are divided into five folds made of whole sessions. Let
-$\hat\theta_{j,-k}$ be the parameters fitted to person $j$ without fold $k$. The score is the average
-log density of trials that were not used in the fit:
-\begin{equation}\label{eq:score}
-  \text{score}=\frac1N\sum_j\sum_{k=0}^{4}\ \sum_{i\in\text{person }j,\ \text{fold }k}
-  \log\max\bigl(p_i(\hat\theta_{j,-k}),10^{-12}\bigr).
+We now have a fitted model, and we want to know how well it describes people's behavior. We first define
+a scoring function, then explain why it is a sensible way of measuring the accuracy of the model, and finally why it must be computed on trials the model has
+not seen. The ideas are the same ones used to train and test a neural network, so we use that as a guide.
+
+\subsection{The score, and the parallel with a neural network}\label{sec:parallel}
+
+Consider a neural network that classifies images. For each image it returns a probability for every
+class, and we train it by minimizing the \emph{cross-entropy loss}: the average, over the training
+images, of
+\[
+  -\log(\text{probability that the network gave to the correct class}).
+\]
+The loss of an image is small if the network gave a high probability to the correct class, and large if
+it did not.
+
+We do exactly the same. For each trial, our model returns a density $p_i$ for the answer and the time
+that were observed, and maximizing the log-likelihood \eqref{eq:loglik} is the same as minimizing
+\begin{equation}\label{eq:loss}
+  \mathcal L(\theta)=-\frac1n\,\ell(\theta)=\frac1n\sum_{i}-\log p_i(\theta)\,,
 \end{equation}
-Higher is better. For model~1, which is fitted to everyone together, there is no sum over $j$.
+where $n$ is the number of trials used in the fit. (We leave out the floor $10^{-12}$, which is never
+active for our model.) Table~\ref{tab:parallel} shows the parallel.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+ & Neural network & Our model\\
+\midrule
+Input & an image & brightness $x_i$ and instruction\\
+Output & a probability for each class & a density for each answer and time, \eqref{eq:mixture}\\
+Parameters & the weights, often millions & the 14 numbers of Table~\ref{tab:parameters}, per person\\
+Training loss & average of $-\log(\text{probability})$ & average of $-\log(\text{density})$, \eqref{eq:loss}\\
+Minimized with & gradient descent & L-BFGS-B, which also follows the gradient\\
+Tested on & images not used in training & sessions not used in the fit\\
+\bottomrule
+\end{tabular}
+\caption{Fitting our model and training a neural network.}
+\label{tab:parallel}
+\end{table}
+
+To judge a network we do not look at the training loss, but at the same loss on a test set. We do this
+too, with one difference: instead of a single test set, we divide the trials of each person into five
+groups (\emph{folds}) made of whole sessions. Each fold is the test set once, while the model is fitted to
+the other four. In this way every trial is used for testing exactly once.
+
+The score is the test loss with the sign changed, so that higher is better. Let $\hat\theta_{j,-k}$ be the
+parameters fitted to person $j$ without fold $k$. Then
+\begin{equation}\label{eq:score}
+  \text{score}=-\,\text{test loss}=\frac1N\sum_j\sum_{k=0}^{4}\ \sum_{i\in\text{person }j,\ \text{fold }k}
+  \log p_i(\hat\theta_{j,-k})\,.
+\end{equation}
+
+\begin{remark}[The loss can be negative]
+The loss of a classifier is never negative, because a probability is at most one. Our times are
+continuous, so $p_i$ is a density, which can be larger than one. This is why our score can be positive.
+\end{remark}
 
 \subsection{Why this measures how good a model is}
 
-The score rewards a model for having expected what actually happened. A model that is vague about
-everything never scores well, and a model that is confidently wrong is punished. Here the mathematics
-helps, because it shows that this cannot be gamed: the best possible score belongs to the truth.
+Suppose first that there are only finitely many outcomes, as for the network. If the model gave
+probability $0.9$ to what happened, the loss is $-\log0.9\approx0.1$. If it gave $0.5$, the loss is
+$0.7$, and if it gave $0.01$, the loss is $4.6$. So being vague costs something, and being confident and
+wrong costs a lot. With densities the idea is the same.
 
-Let $q(y\mid x)$ be the true, unknown distribution of $y=(\text{answer},\text{time})$ under
-conditions $x$, and let $p(y\mid x)$ be a model. For many new trials, the average log score
-approaches $S(p)=\E_x\E_{y\sim q(\cdot\mid x)}[\log p(y\mid x)]$.
+Could a model get a good score without describing people well? On average, no. To see why, fix the brightness and the
+instruction. Let $q$ be the true distribution of the answer and time $y$, which we do not know, and let
+$p$ be the one given by the model. We write $\E_{y\sim q}$ for the average over many trials $y$ produced by
+the truth $q$. To compare the two distributions we use the \emph{Kullback--Leibler divergence}
+\begin{equation}\label{eq:kl}
+  \KL(q\,\|\,p)=\E_{y\sim q}\left[\log\frac{q(y)}{p(y)}\right].
+\end{equation}
+It tells us how much worse $p$ predicts than the truth, on average. By Jensen's inequality it is never
+negative, and it is zero only when $p=q$, so we can think of it as a distance between the model and the truth (although it is not
+symmetric in $p$ and $q$).
 
-\begin{proposition}\label{prop:proper}
-$\displaystyle S(p)=\E\bigl[\log q(y\mid x)\bigr]-\E_x\,\KL\bigl(q(\cdot\mid x)\,\|\,p(\cdot\mid x)\bigr)$.
-Hence $S(p)\le S(q)$, with equality only if $p=q$ almost everywhere.
-\end{proposition}
+Since $-\log p=-\log q+\log(q/p)$, the average loss of the model splits into two parts:
+\begin{equation}\label{eq:split}
+  \underbrace{\E_{y\sim q}[-\log p(y)]}_{\text{average loss}}
+  =\underbrace{\E_{y\sim q}[-\log q(y)]}_{\text{randomness of people}}
+  +\underbrace{\KL(q\,\|\,p)}_{\text{error of the model}}.
+\end{equation}
+The first part is called the \emph{entropy} of $q$. It is there because the same person, seeing the same
+square twice, does not answer in the same way, and no model can remove it. Only the second part depends
+on the model. So a lower loss means a model closer to the truth, and the lowest possible loss belongs to
+the truth itself~\cite{GR07}. The same identity holds for the cross-entropy loss of a network.
 
-\begin{proof}
-Add and subtract $\log q$ to obtain the identity. By Jensen's inequality,
-$-\KL(q\|p)=\E_q[\log(p/q)]\le\log\E_q[p/q]\le\log1=0$, and since $\log$ is strictly concave,
-equality requires $p=q$ almost everywhere.
-\end{proof}
-
-A score with this property is called \emph{strictly proper}~\cite{GR07}: no distribution, however
-confident or vague, can beat the truth on average. Two consequences matter here.
+Two consequences matter here.
 \begin{itemize}\itemsep0pt
-  \item \textbf{Only differences are meaningful.} The first term is unknown but common to all models:
-    $S(p_1)-S(p_2)=\E_x[\KL(q\|p_2)-\KL(q\|p_1)]$. Changing the unit of time also shifts all scores
-    equally.
-  \item \textbf{Differences have a scale.} Model~5 beats model~1 by $0.356$ per trial. Since
-    $e^{0.356}\approx1.43$, it gives what actually happened about $43\%$ more density, as a geometric
-    average.
+  \item \textbf{Only differences are meaningful.} We do not know the first part of \eqref{eq:split}, so a
+    single score does not say if a model is good. But the first part is the same for all models, so it
+    cancels when we subtract two scores.
+  \item \textbf{Differences have a scale.} If one model beats another by $\delta$ per trial, it gives
+    what actually happened $e^{\delta}$ times the density, as a geometric average.
 \end{itemize}
 
 \subsection{Why the data are held out, and why by session}
 
-Judging a model on the trials it was fitted to is like grading students on the exercises they
-practiced with. So every score here comes from trials the model has not seen. The question is which
-trials to set aside.
+A neural network can have a very low training loss and still fail on new images, because it has memorized
+the training set. This is called \textbf{overfitting}, and it is the reason why we test on new data. Our model has
+few parameters, so the danger is smaller, but the rule is the same: every score here comes from trials
+the model has not seen. The question is which trials to set aside.
 
-The common choice is to pick them at random. We tried it, and every model scores higher. We still do
+The common choice is to pick them at random. We tried it, and the score is higher. We still do
 not use it, and person \code{jf} shows why.
 
 In the first recorded session, when asked to be accurate, \code{jf} typically took about 1.04 seconds
@@ -326,91 +407,46 @@ getting used to the task. Whatever the reason, that session was different from t
 
 Now suppose we set aside a random fifth of the trials. Most of that slow session stays in the data
 used for fitting, so the model already knows how slow \code{jf} was before it is tested on the rest of
-the same session. It only has to fill in the gaps.
+the same session. It only has to fill in the gaps. In machine learning this is called \emph{data
+leakage}: it is like testing a network on photos of people who also appear in the training set.
 
 If we set aside whole sessions instead, the model is tested on that slow session having seen only
 the others. This is the situation it would face with a session that has not happened yet. It is
-harder, so the scores are lower, but it is the question we care about.
+harder, so the score is lower, but it is the question we care about.
 
-The higher scores from random splits therefore do not mean better models. The models are the same, and
-only the question is easier. Their ranking does not change either way.
+The higher score from random splits therefore does not mean a better model. The model is the same, and
+only the question is easier.
 
 \subsection{Results}
 
-\begin{table}[h]
-\centering\small
-\begin{tabular}{@{}lrrr@{}}
-\toprule
-Model & Parameters & BIC (lower is better) & Held-out score (higher is better)\\
-\midrule
-1. Original & 10 & $-2{,}596$ & 0.047\\
-2. Per person & 30 & $-5{,}038$ & 0.086\\
-3. + lapses & 36 & $-5{,}665$ & 0.100\\
-4. + stimulus & 33 & $-17{,}788$ & 0.348\\
-5. + evidence & 42 & $\mathbf{-20{,}227}$ & \textbf{0.403}\\
-\midrule
-Model 5, free drift per bin & 90 & $-19{,}275$ & 0.391\\
-\bottomrule
-\end{tabular}
-\caption{Model comparison, with $\mathrm{BIC}=d\log N-2\,\ell(\hat\theta)$.}
-\label{tab:results}
-\end{table}
+The model scores $0.403$ per trial on sessions it has not seen. Since only differences are meaningful, we
+need a reference: the original model of Section~\ref{sec:others} scores $0.047$. The difference is
+$0.356$, and $e^{0.356}\approx1.43$, so our model gives what actually happened about $43\%$ more density.
 
-Letting the drift depend on the stimulus is by far the largest improvement. Figure~\ref{fig:fit}
-shows what it buys, and also where the final model still fails: it underestimates the slowest answers
-to ambiguous squares.
+Figure~\ref{fig:fit} compares the predictions with the data. The model follows both the answers and the
+typical response times as the brightness changes. It also shows where the model still fails: when
+accuracy is stressed, it underestimates the slowest answers to ambiguous squares.
 
 \begin{figure}[htbp]
 \centering
 \includegraphics[width=0.8\textwidth]{choices_and_times.png}
-\caption{Data and predictions across brightness.}
+\caption{Data and predictions across brightness. Purple: the model of this document. Gray: the original
+model, for reference.}
 \label{fig:fit}
 \end{figure}
 
 \subsection{What the score does not tell us}
 
 \begin{itemize}\itemsep2pt
-  \item \textbf{How far the best model is from the truth.} The entropy term in
-    Proposition~\ref{prop:proper} is unknown, so the score only ranks models.
-  \item \textbf{Whether the parameters are true.} Model~4 estimates $t_0$ at $0.18$--$0.20$\,s, and
-    model~5, which predicts better, at $0.03$--$0.11$\,s (Figure~\ref{fig:t0}). The estimate depends
-    on the assumptions, so we do not interpret it.
+  \item \textbf{How far the model is from the truth.} The first part of
+    \eqref{eq:split} is unknown, so the score can only compare one model with another.
+  \item \textbf{Whether the parameters are true.} We estimate $t_0$ at only $0.03$--$0.11$\,s, which
+    is very short for seeing a square and pressing a key. Other assumptions give other values (see
+    \code{README.md}), so we do not interpret it.
   \item \textbf{Whether the results hold for other people.} The score measures new sessions of the same
     three people.
 \end{itemize}
 
-\begin{figure}[htbp]
-\centering
-\includegraphics[width=0.8\textwidth]{t0_profile.png}
-\caption{Loss in log-likelihood when $t_0$ is forced to a given value and all other parameters are
-refitted.}
-\label{fig:t0}
-\end{figure}
-
-\clearpage % keeps the figures before the appendix
-\appendix
-\section{A worked example}\label{sec:example}
-
-To see the formulas at work, we follow one real trial from the response time to its contribution to
-the log-likelihood. Each row of the table uses the results of the rows above it.
-
-Person \code{nh}, accuracy stressed, an almost white square ($x=28$), answer ``light'' after
-$r_t=0.415$\,s. The fitted values are $A=0.2786$, $b=0.5250$, $s=0.3225$, $t_0=0.1109$ and
-$\pi=0.0163$.
-
-\begin{center}\small
-\begin{tabular}{@{}lll@{}}
-\toprule
-Decision time & $t=0.415-0.1109$ & $0.3041$\\
-Mean drifts, from \eqref{eq:drift} & $v_w=v_{\text{light}}(28),\ v_l=1-v_w$ & $1.139,\ -0.139$\\
-Winner's density, from \eqref{eq:f} & $z_A=-1.020,\ z_0=1.821$ & $f=3.505$\\
-Loser's distribution, from \eqref{eq:F} & $F(t;v_l)$ & $0.0002$\\
-Race, from \eqref{eq:race} & denominator $0.9999$ & $g=3.505$\\
-With lapses, from \eqref{eq:mixture} & $0.9837\cdot3.505+0.0163\cdot0.2174$ & $p=3.452$\\
-Contribution to the log-likelihood & $\log p$ & $1.239$\\
-\bottomrule
-\end{tabular}
-\end{center}
 
 \begin{thebibliography}{9}\small
 \bibitem{BH08} S.~D.~Brown and A.~Heathcote. The simplest complete model of choice response time:
