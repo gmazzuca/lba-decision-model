@@ -181,7 +181,49 @@ def fit(spec, d, n_starts=3, fixed=None, seed=0):
     return low + best.x * span, -best.fun * d["rt"].size
 
 
-def held_out_log_likelihood(spec, trials, fold):
-    """Fit without the sessions in `fold`, then score those unseen sessions."""
+def probability_of_light(theta, spec, d):
+    """Predicted probability that each trial is answered "light", whatever its time.
+
+    We add up the density over the observed range of times. Trials with the same
+    stimulus and instruction share one prediction, so each is computed only once.
+    """
+    rt = np.linspace(RT_MIN, RT_MAX, 461)[None, :]
+    names = ("strength", "is_speed", "source_light")
+    cells, which = np.unique(np.column_stack([d[n] for n in names]), axis=0, return_inverse=True)
+    cell = {n: cells[:, [i]] for i, n in enumerate(names)}
+    cell |= {n: cell[n] > 0 for n in names[1:]}  # these two are yes/no
+    dark, light = (
+        trial_density(theta, spec, cell, rt=rt, light=np.full((len(cells), 1), answer)).sum(axis=1)
+        for answer in (False, True)
+    )
+    return (light / (dark + light))[which.ravel()]
+
+
+def score_answers(p_light, light):
+    """How well predicted probabilities match the answers, ignoring response times."""
+    p_given = np.where(light, p_light, 1.0 - p_light)  # probability of the actual answer
+    return {
+        "answer_log_likelihood": np.log(np.maximum(p_given, PROBABILITY_FLOOR)).sum(),
+        "answers_predicted": int((p_given > 0.5).sum()),
+    }
+
+
+def held_out_scores(spec, trials, fold):
+    """Fit without the sessions in `fold`, then score those unseen sessions.
+
+    Returns one row per person, so that we can see who a model works for.
+    """
     theta, _ = fit(spec, to_arrays(trials[trials["fold"] != fold]), n_starts=2)
-    return log_likelihood(theta, spec, to_arrays(trials[trials["fold"] == fold]))
+    rows = []
+    for person, test in trials[trials["fold"] == fold].groupby("id"):
+        d = to_arrays(test)
+        rows.append(
+            {
+                "person": person,
+                "fold": fold,
+                "n_trials": len(test),
+                "log_likelihood": log_likelihood(theta, spec, d),
+                **score_answers(probability_of_light(theta, spec, d), d["light"]),
+            }
+        )
+    return rows
