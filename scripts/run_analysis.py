@@ -17,12 +17,13 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from lba import plots
+from lba import baseline, plots
 from lba.data import N_FOLDS, load_trials, to_arrays
-from lba.fit import MODELS, fit, held_out_log_likelihood
+from lba.fit import MODELS, fit, held_out_scores
 
 ROOT = Path(__file__).resolve().parents[1]
 RESULTS, FIGURES = ROOT / "results", ROOT / "figures"
+BASELINE = "logistic regression"
 T0_GRID = np.round(np.arange(0.02, 0.24, 0.02), 2)
 
 TRIALS = load_trials()  # at module level so that worker processes have it too
@@ -40,11 +41,14 @@ def subset(who):
 def run_job(job):
     """One independent piece of work, so that everything can run in parallel."""
     kind, model, who, value = job
-    spec, trials = MODELS[model], subset(who)
+    trials = subset(who)
+    if kind == "baseline":
+        return [baseline.held_out_scores(trials, value)]
+    spec = MODELS[model]
     if kind == "fit":
         return fit(spec, to_arrays(trials), n_starts=4)
     if kind == "fold":
-        return held_out_log_likelihood(spec, trials, value)
+        return held_out_scores(spec, trials, value)
     return fit(spec, to_arrays(trials), n_starts=2, fixed={"t0": value})[1]  # "profile"
 
 
@@ -54,6 +58,8 @@ def analyse():
         for who in groups(spec):
             jobs.append(("fit", name, who, None))
             jobs += [("fold", name, who, k) for k in range(N_FOLDS)]
+    people = sorted(TRIALS["id"].unique())
+    jobs += [("baseline", BASELINE, who, k) for who in people for k in range(N_FOLDS)]
     # How much worse does the fit get when t0 is forced to a given value?
     for name in ("+ stimulus", "+ evidence"):
         for who in groups(MODELS[name]):
@@ -62,13 +68,16 @@ def analyse():
     with ProcessPoolExecutor() as pool:
         done = dict(zip(jobs, pool.map(run_job, jobs)))
 
+    by_fold = pd.DataFrame(
+        [{"model": j[1], **row} for j in jobs if j[0] in ("fold", "baseline") for row in done[j]]
+    )
     n = len(TRIALS)
     comparison, parameters = [], []
     for name, spec in MODELS.items():
         fits = {who: done["fit", name, who, None] for who in groups(spec)}
         k = sum(len(theta) for theta, _ in fits.values())
         total = sum(ll for _, ll in fits.values())
-        held_out = sum(done["fold", name, w, f] for w in fits for f in range(N_FOLDS))
+        held_out = by_fold.loc[by_fold["model"] == name, "log_likelihood"].sum()
         comparison.append(
             {
                 "model": name,
@@ -91,8 +100,28 @@ def analyse():
 
     RESULTS.mkdir(exist_ok=True)
     pd.DataFrame(comparison).round(5).to_csv(RESULTS / "model_comparison.csv", index=False)
+    by_fold.round(3).to_csv(RESULTS / "held_out_by_fold.csv", index=False)
     pd.DataFrame(parameters).round(6).to_csv(RESULTS / "parameters.csv", index=False)
     pd.DataFrame(profile).round(3).to_csv(RESULTS / "t0_profile.csv", index=False)
+
+
+def report():
+    """Print the numbers quoted in the README."""
+    print(pd.read_csv(RESULTS / "model_comparison.csv").to_string(index=False))
+    by_fold = pd.read_csv(RESULTS / "held_out_by_fold.csv")
+    per_trial = by_fold["log_likelihood"] / by_fold["n_trials"]
+    score = by_fold.assign(score=per_trial).pivot(
+        index=["person", "fold"], columns="model", values="score"
+    )
+    print("\nFolds in which '+ evidence' predicts better, out of", len(score))
+    for name in MODELS:
+        if name != "+ evidence":
+            print(f"  than {name:12s} {(score['+ evidence'] > score[name]).sum()}")
+
+    columns = ["answer_log_likelihood", "answers_predicted"]
+    total = by_fold.groupby("model")[["n_trials", *columns]].sum()
+    print("\nPredicting only the answer, on unseen sessions (per trial)")
+    print(total[columns].div(total["n_trials"], axis=0).round(4).to_string())
 
 
 def draw():
@@ -100,7 +129,6 @@ def draw():
     comparison = pd.read_csv(RESULTS / "model_comparison.csv")
     parameters = pd.read_csv(RESULTS / "parameters.csv")
     profile = pd.read_csv(RESULTS / "t0_profile.csv")
-    print(comparison.to_string(index=False))
     plots.model_comparison(comparison, FIGURES / "model_comparison.png")
     plots.choices_and_times(TRIALS, parameters, FIGURES / "choices_and_times.png")
     plots.rt_distributions(TRIALS, parameters, FIGURES / "rt_distributions.png")
@@ -112,4 +140,5 @@ if __name__ == "__main__":
     parser.add_argument("--figures", action="store_true", help="only redraw the figures")
     if not parser.parse_args().figures:
         analyse()
+    report()
     draw()
