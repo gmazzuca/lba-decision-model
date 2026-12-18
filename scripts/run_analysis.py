@@ -17,6 +17,7 @@ for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
 import argparse
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
+from typing import cast
 
 import numpy as np
 import pandas as pd
@@ -131,7 +132,11 @@ def analyse():
     n = len(TRIALS)
     comparison, parameters = [], []
     for name, spec in MODELS.items():
-        fits = {who: done["fit", name, who, None] for who in groups(spec)}
+        # A "fit" job returns (theta_hat, l_hat); see run_job.
+        fits = {
+            who: cast(tuple[np.ndarray, float], done["fit", name, who, None])
+            for who in groups(spec)
+        }
         k = sum(len(theta) for theta, _ in fits.values())
         total = sum(ll for _, ll in fits.values())
         held_out = by_fold.loc[by_fold["model"] == name, "log_likelihood"].sum()

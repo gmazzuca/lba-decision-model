@@ -20,6 +20,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from matplotlib.animation import FFMpegWriter
+from matplotlib.lines import Line2D
 
 from lba.fit import MODELS, drift_light, unpack
 from lba.model import race_pdf
@@ -98,7 +99,7 @@ def main():
     fig.subplots_adjust(left=0.085, right=0.985, top=0.80, bottom=0.095, hspace=0.12, wspace=0.12)
     fig.text(0.012, 0.975, "Every decision is a race", va="top", fontsize=15, fontweight="bold")
     caption = fig.text(0.012, 0.915, "", va="top", fontsize=11, color=MUTED)
-    handles = [plt.Line2D([], [], color=c, lw=3) for c in COLORS]
+    handles = [Line2D([], [], color=c, lw=3) for c in COLORS]
     fig.legend(handles, ['evidence for "light"', 'evidence for "dark"'], ncols=2,
                loc="upper right", bbox_to_anchor=(0.99, 0.985))
 
@@ -179,7 +180,7 @@ def main():
         highest = [4.0, 4.0]
         for i, (group, sign) in enumerate(zip(bars, (1, -1))):
             count = np.histogram(rt[first == i], edges)[0]
-            highest[i] = max(4.0, count.max())
+            highest[i] = max(4.0, float(count.max()))
             for bar, c in zip(group, count):
                 bar.set_height(sign * c)
         scale = max(highest)
