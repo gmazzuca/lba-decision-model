@@ -4,7 +4,7 @@ Not in the companion document. It predicts which answer a person gives, but says
 nothing about how long they take. That makes it a fair reference for the race
 model on answers alone (see `fit.score_answers`).
 
-Notation: x_i is the brightness of trial i (d["strength"]), as in the companion;
+Notation: x_i is the brightness of trial i (trial_data["strength"]), as in the companion;
 y_i = 1 if the answer was "light" and 0 if "dark"; w are the 4 regression weights.
 The model is P(y_i = 1) = 1 / (1 + exp(-X_i . w)).
 """
@@ -17,7 +17,7 @@ from .data import to_arrays
 from .fit import score_answers
 
 
-def features(d):
+def features(trial_data):
     """Design matrix X: intercept and slope in brightness, each with its own change under speed.
 
     With z_i = (x_i - 16) / 16, from -1 (black) to 1 (white), and
@@ -26,15 +26,15 @@ def features(d):
 
     Parameters
     ----------
-    d : dict of arrays, each of shape (n,)
+    trial_data : dict of arrays, each of shape (n,)
         Trials from `data.to_arrays`. Uses "strength" (x_i) and "is_speed".
 
     Returns
     -------
     X : array, shape (n, 4)
     """
-    brightness = (d["strength"] - 16.0) / 16.0  # z_i, from -1 (black) to 1 (white)
-    speed = d["is_speed"].astype(float)
+    brightness = (trial_data["strength"] - 16.0) / 16.0  # z_i, from -1 (black) to 1 (white)
+    speed = trial_data["is_speed"].astype(float)
     return np.column_stack([np.ones_like(speed), brightness, speed, brightness * speed])
 
 

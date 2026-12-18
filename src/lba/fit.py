@@ -3,7 +3,7 @@
 Companion document: Sections 2.3-2.4 (drift and lapses), 3 (fitting) and
 4 (score), docs/companion.pdf.
 
-Every model is the same race from `model.py`. They differ only in what is allowed
+Every model uses the same race from `model.py`. They differ only in what is allowed
 to change between people, stimuli and instructions (see MODELS below). The model
 of the companion is "+ evidence".
 
@@ -11,20 +11,20 @@ Notation (same symbols as the companion)
 ----------------------------------------
     theta        flat vector of the fitted parameters of one fit, theta in the
                  companion (14 numbers for "+ evidence", Table 1)
-    q            the same parameters by name, one value per trial where needed
+    params       the same parameters by name, one value per trial where needed
                  (see `unpack`)
-    x_i          brightness of trial i, d["strength"]
-    r_{t,i}      response time of trial i, d["rt"]
+    x_i          brightness of trial i, trial_data["strength"]
+    r_{t,i}      response time of trial i, trial_data["rt"]
     v_light(x)   mean drift toward "light", equation (5), `drift_light`
     v_dark(x)    = 1 - v_light(x)
     v_w, v_l     mean drifts of the winner (observed answer) and the loser
-    epsilon      lapse probability, q["p_guess"]
+    epsilon      lapse probability, params["p_guess"]
     p_i          density of trial i, equation (6), `trial_density`
     l(theta)     log-likelihood, equation (7), `log_likelihood`
     n            number of trials in the data being used
 
-`d` is always the dictionary of arrays made by `data.to_arrays`, one entry per
-trial. It is not the d (number of parameters) of the BIC in Section 3.3.
+`trial_data` is always the dictionary of arrays made by `data.to_arrays`, one entry
+per trial, and `params` the dictionary made by `unpack`.
 """
 
 from dataclasses import dataclass
@@ -125,7 +125,7 @@ MODELS = {
 
 
 def unpack(theta, spec, is_speed):
-    """Turn the flat vector theta into named parameters q, one value per trial where needed.
+    """Turn the flat vector theta into a dictionary `params` of parameters by name.
 
     A parameter with separate speed and accuracy values (Table 1, "Values" = 2)
     becomes an array that holds, for each trial, the value of that trial's
@@ -142,10 +142,11 @@ def unpack(theta, spec, is_speed):
 
     Returns
     -------
-    q : dict, one entry per name in `spec.parameters`
-        q[p] is an array of shape S if p is in `spec.by_instruction`, else a float.
-        For "+ evidence": q["v_black"], q["v_white"], q["s"], q["A"], q["gap"] are
-        arrays; q["midpoint"], q["width"], q["t0"], q["p_guess"] are floats.
+    params : dict, one entry per name in `spec.parameters`
+        params[p] is an array of shape S if p is in `spec.by_instruction`, else a float.
+        For "+ evidence": params["v_black"], params["v_white"], params["s"],
+        params["A"] and params["gap"] are arrays; params["midpoint"],
+        params["width"], params["t0"] and params["p_guess"] are floats.
     """
     values = dict(zip(spec.free_names, theta))
     return {
@@ -156,7 +157,7 @@ def unpack(theta, spec, is_speed):
     }
 
 
-def drift_light(q, strength):
+def drift_light(params, strength):
     """Mean drift v_light(x) of the "light" accumulator for a square of brightness x.
 
     Companion: equation (5), Section 2.3,
@@ -165,13 +166,13 @@ def drift_light(q, strength):
 
     The S-curve is our own modelling choice, not part of the standard LBA. The
     model "free drifts" checks it by giving every brightness bin its own value
-    q["v_bin0"], ..., q["v_bin10"] instead (Section 3.3).
+    params["v_bin0"], ..., params["v_bin10"] instead (Section 3.3).
 
     Parameters
     ----------
-    q : dict
-        Named parameters from `unpack`. Uses q["v_black"] (v_black),
-        q["v_white"] (v_white), q["midpoint"] (m) and q["width"] (lambda),
+    params : dict
+        Named parameters from `unpack`. Uses params["v_black"] (v_black),
+        params["v_white"] (v_white), params["midpoint"] (m) and params["width"] (lambda),
         each a float or an array broadcastable with `strength`.
     strength : float or array, any shape S
         Brightness x, from 0 to 32.
@@ -181,15 +182,15 @@ def drift_light(q, strength):
     v_light : float or array, shape S
         Mean drift toward "light".
     """
-    if "v_bin0" in q:
+    if "v_bin0" in params:
         which_bin = strength.astype(int) // 3
-        return np.choose(which_bin, [q[name] for name in _BIN_DRIFTS])
-    return q["v_black"] + (q["v_white"] - q["v_black"]) * expit(
-        (strength - q["midpoint"]) / q["width"]
+        return np.choose(which_bin, [params[name] for name in _BIN_DRIFTS])
+    return params["v_black"] + (params["v_white"] - params["v_black"]) * expit(
+        (strength - params["midpoint"]) / params["width"]
     )
 
 
-def trial_density(theta, spec, d, rt=None, light=None):
+def trial_density(theta, spec, trial_data, rt=None, light=None):
     """Density p_i of each trial's observed answer and response time under the model.
 
     Companion: equation (6), Section 2.4,
@@ -197,7 +198,7 @@ def trial_density(theta, spec, d, rt=None, light=None):
     where g is the race density of equation (4) with
         v_w = v_light(x_i), v_l = v_dark(x_i)   if the answer was "light",
         v_w = v_dark(x_i),  v_l = v_light(x_i)  if the answer was "dark",
-    and threshold b = q["A"] + q["gap"], since the code fits b - A (Table 1).
+    and threshold b = params["A"] + params["gap"], since the code fits b - A (Table 1).
     Models without "p_guess" have epsilon = 0.
 
     Models 1-3 (with "v_correct") ignore the brightness: the drift of the correct
@@ -214,13 +215,13 @@ def trial_density(theta, spec, d, rt=None, light=None):
         Parameter vector theta.
     spec : ModelSpec
         The model.
-    d : dict of arrays, each of shape S (usually (n,))
+    trial_data : dict of arrays, each of shape S (usually (n,))
         Trials from `data.to_arrays`. Uses "strength" (x_i), "is_speed",
         "source_light", and "rt" and "light" unless they are given below.
     rt : array, broadcastable with shape S, optional
-        Response times r_t to evaluate at, in seconds. Default d["rt"].
+        Response times r_t to evaluate at, in seconds. Default trial_data["rt"].
     light : array of bool, broadcastable with shape S, optional
-        Answer to evaluate: True for "light". Default d["light"].
+        Answer to evaluate: True for "light". Default trial_data["light"].
 
     Returns
     -------
@@ -228,30 +229,31 @@ def trial_density(theta, spec, d, rt=None, light=None):
         Density p_i of each (answer, time), in 1/seconds. With the defaults the
         shape is (n,): one value per trial.
     """
-    rt = d["rt"] if rt is None else rt
-    light = d["light"] if light is None else light
-    q = unpack(theta, spec, d["is_speed"])
+    rt = trial_data["rt"] if rt is None else rt
+    light = trial_data["light"] if light is None else light
+    params = unpack(theta, spec, trial_data["is_speed"])
 
-    if "v_correct" in q:
-        chosen_is_first, v_first = light == d["source_light"], q["v_correct"]
+    if "v_correct" in params:
+        chosen_is_first, v_first = light == trial_data["source_light"], params["v_correct"]
     else:
-        chosen_is_first, v_first = light, drift_light(q, d["strength"])  # v_light(x_i)
+        # v_first is v_light(x_i), equation (5).
+        chosen_is_first, v_first = light, drift_light(params, trial_data["strength"])
     v_w = np.where(chosen_is_first, v_first, 1.0 - v_first)  # drift of the observed answer
     v_l = 1.0 - v_w  # drift of the other answer
-    b = q["A"] + q["gap"]
+    b = params["A"] + params["gap"]
 
-    g = race_pdf(rt, v_w, v_l, q["s"], q["A"], b, q["t0"])  # equation (4)
-    if "p_guess" not in q:
+    g = race_pdf(rt, v_w, v_l, params["s"], params["A"], b, params["t0"])  # equation (4)
+    if "p_guess" not in params:
         return g
     # Lapses: a random answer (probability 1/2) at a uniform time in [RT_MIN, RT_MAX].
     # Without them, a single very fast key press would force t0 below that time.
-    epsilon = q["p_guess"]
+    epsilon = params["p_guess"]
     lapse_density = 0.5 / (RT_MAX - RT_MIN)  # 1 / (2 (2.5 - 0.2))
     return (1.0 - epsilon) * g + epsilon * lapse_density
 
 
-def log_likelihood(theta, spec, d):
-    """Log-likelihood l(theta) of the trials in `d`, equation (7).
+def log_likelihood(theta, spec, trial_data):
+    """Log-likelihood l(theta) of the trials in `trial_data`, equation (7).
 
         l(theta) = sum_i log max(p_i(theta), 10^-12)
 
@@ -261,7 +263,7 @@ def log_likelihood(theta, spec, d):
         Parameter vector theta.
     spec : ModelSpec
         The model.
-    d : dict of arrays, each of shape (n,)
+    trial_data : dict of arrays, each of shape (n,)
         Trials from `data.to_arrays`.
 
     Returns
@@ -269,11 +271,11 @@ def log_likelihood(theta, spec, d):
     l : float
         Sum over the n trials of log p_i.
     """
-    p = trial_density(theta, spec, d)
+    p = trial_density(theta, spec, trial_data)
     return np.log(np.maximum(p, PROBABILITY_FLOOR)).sum()
 
 
-def fit(spec, d, n_starts=3, fixed=None, seed=0):
+def fit(spec, trial_data, n_starts=3, fixed=None, seed=0):
     """Maximum likelihood estimate theta_hat = argmax_theta l(theta), equation (7).
 
     Companion: Section 3.2. The optimiser L-BFGS-B minimises the loss
@@ -287,7 +289,7 @@ def fit(spec, d, n_starts=3, fixed=None, seed=0):
     ----------
     spec : ModelSpec
         The model.
-    d : dict of arrays, each of shape (n,)
+    trial_data : dict of arrays, each of shape (n,)
         Trials of one person (or of everybody, for a pooled model) from
         `data.to_arrays`.
     n_starts : int
@@ -305,15 +307,17 @@ def fit(spec, d, n_starts=3, fixed=None, seed=0):
         Maximised log-likelihood l(theta_hat).
     """
     fixed = fixed or {}
-    n = d["rt"].size
+    n = trial_data["rt"].size
     low, high, start = [], [], []
     for name in spec.free_names:
         lo, hi, x0 = BOUNDS[name.split("[")[0]]
         if name.startswith("t0") and "p_guess" not in spec.parameters:
-            hi = d["rt"].min() - 1e-3  # without lapses, no response may beat t0
+            hi = trial_data["rt"].min() - 1e-3  # without lapses, no response may beat t0
         if name in fixed:
             lo = hi = x0 = fixed[name]
-        low.append(lo), high.append(hi), start.append(x0)
+        low.append(lo)
+        high.append(hi)
+        start.append(x0)
     low, high, start = map(np.array, (low, high, start))  # each of shape (len(theta),)
     span = high - low
 
@@ -322,28 +326,31 @@ def fit(spec, d, n_starts=3, fixed=None, seed=0):
 
         u : array, shape (len(theta),), in [0, 1].  Returns a float.
         """
-        return -log_likelihood(low + u * span, spec, d) / n
+        return -log_likelihood(low + u * span, spec, trial_data) / n
 
     rng = np.random.default_rng(seed)
     u_start = (start - low) / np.where(span > 0, span, 1.0)
-    best = None
+    if n_starts < 1:
+        raise ValueError("n_starts must be at least 1")
+    results = []
     for i in range(n_starts):
         jitter = rng.normal(0.0, 0.06, start.size) if i else 0.0
-        result = minimize(
-            loss,
-            np.clip(u_start + jitter, 0.005, 0.995),
-            method="L-BFGS-B",
-            bounds=[(0.0, 1.0)] * start.size,
-            options={"maxiter": 500, "maxfun": 20_000, "ftol": 1e-10},
+        results.append(
+            minimize(
+                loss,
+                np.clip(u_start + jitter, 0.005, 0.995),
+                method="L-BFGS-B",
+                bounds=[(0.0, 1.0)] * start.size,
+                options={"maxiter": 500, "maxfun": 20_000, "ftol": 1e-10},
+            )
         )
-        if best is None or result.fun < best.fun:
-            best = result
+    best = min(results, key=lambda result: result.fun)  # the start with the lowest loss
     theta_hat = low + best.x * span
     l_hat = -best.fun * n
     return theta_hat, l_hat
 
 
-def probability_of_light(theta, spec, d):
+def probability_of_light(theta, spec, trial_data):
     """Predicted probability that each trial is answered "light", whatever its time.
 
     This is p_i of equation (6) summed over the response times on a grid of 461
@@ -358,7 +365,7 @@ def probability_of_light(theta, spec, d):
         Parameter vector theta.
     spec : ModelSpec
         The model.
-    d : dict of arrays, each of shape (n,)
+    trial_data : dict of arrays, each of shape (n,)
         Trials from `data.to_arrays`. Uses "strength", "is_speed", "source_light".
 
     Returns
@@ -369,7 +376,8 @@ def probability_of_light(theta, spec, d):
     rt = np.linspace(RT_MIN, RT_MAX, 461)[None, :]  # shape (1, 461)
     names = ("strength", "is_speed", "source_light")
     # cells: the distinct combinations, shape (n_cells, 3); which: trial -> cell, shape (n,)
-    cells, which = np.unique(np.column_stack([d[n] for n in names]), axis=0, return_inverse=True)
+    columns = np.column_stack([trial_data[n] for n in names])  # shape (n, 3)
+    cells, which = np.unique(columns, axis=0, return_inverse=True)
     cell = {n: cells[:, [i]] for i, n in enumerate(names)}  # each of shape (n_cells, 1)
     cell |= {n: cell[n] > 0 for n in names[1:]}  # these two are yes/no
     # Densities of shape (n_cells, 461), summed over time: each of shape (n_cells,)
@@ -438,14 +446,16 @@ def held_out_scores(spec, trials, fold):
     theta_hat, _ = fit(spec, to_arrays(trials[trials["fold"] != fold]), n_starts=2)
     rows = []
     for person, test in trials[trials["fold"] == fold].groupby("id"):
-        d = to_arrays(test)
+        trial_data = to_arrays(test)
         rows.append(
             {
                 "person": person,
                 "fold": fold,
                 "n_trials": len(test),
-                "log_likelihood": log_likelihood(theta_hat, spec, d),
-                **score_answers(probability_of_light(theta_hat, spec, d), d["light"]),
+                "log_likelihood": log_likelihood(theta_hat, spec, trial_data),
+                **score_answers(
+                    probability_of_light(theta_hat, spec, trial_data), trial_data["light"]
+                ),
             }
         )
     return rows

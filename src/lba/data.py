@@ -29,7 +29,6 @@ import urllib.request
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 import pyreadr  # reads R data files
 
 # The data belong to the R package rtdists, so this repository does not include them.
@@ -116,7 +115,7 @@ def load_trials(path=DATA_PATH):
 def to_arrays(trials):
     """Convert a table of n trials into plain NumPy arrays, much faster inside the optimiser.
 
-    The returned dictionary is called `d` everywhere in fit.py.
+    The returned dictionary is called `trial_data` everywhere in fit.py.
 
     Parameters
     ----------
@@ -125,7 +124,7 @@ def to_arrays(trials):
 
     Returns
     -------
-    d : dict of arrays, each of shape (n,)
+    trial_data : dict of arrays, each of shape (n,)
         "rt"           float, response times r_{t,i} in seconds
         "strength"     float, brightness x_i from 0 to 32
         "is_speed"     bool, True if speed was stressed

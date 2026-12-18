@@ -69,25 +69,25 @@ def test_data_are_complete_and_folds_never_split_a_session():
 def test_probability_of_light_matches_the_simulator():
     """`probability_of_light` agrees with the share of "light" answers in simulated races.
 
-    theta is a 14-entry parameter vector of "+ evidence" (Table 1) and d holds
+    theta is a 14-entry parameter vector of "+ evidence" (Table 1) and trial_data holds
     two trials (brightness 18 with accuracy, 13 with speed).
     """
     spec = MODELS["+ evidence"]
     theta = np.array(  # in the order of spec.free_names, with almost no lapses
         [0.0, 0.3, 1.0, 0.7, 15.0, 2.2, 0.30, 0.12, 0.28, 0.09, 0.25, 0.11, 0.12, 1e-4]
     )
-    d = {
+    trial_data = {
         "strength": np.array([18.0, 13.0]),
         "is_speed": np.array([False, True]),
         "source_light": np.array([True, True]),  # not used by this model
     }
-    predicted = probability_of_light(theta, spec, d)
-    q, n = unpack(theta, spec, d["is_speed"]), 200_000
-    v = drift_light(q, d["strength"])
+    predicted = probability_of_light(theta, spec, trial_data)
+    params, n = unpack(theta, spec, trial_data["is_speed"]), 200_000
+    v = drift_light(params, trial_data["strength"])
     for i in range(2):
-        s, A, gap = (q[name][i] for name in ("s", "A", "gap"))
+        s, A, gap = (params[name][i] for name in ("s", "A", "gap"))
         rng = np.random.default_rng(i)
-        rt, light = simulate_race(np.full(n, v[i]), 1 - v[i], s, A, A + gap, q["t0"], rng)
+        rt, light = simulate_race(np.full(n, v[i]), 1 - v[i], s, A, A + gap, params["t0"], rng)
         seen = (rt >= RT_MIN) & (rt <= RT_MAX)
         assert light[seen].mean() == pytest.approx(predicted[i], abs=0.005)
 
@@ -136,26 +136,28 @@ def test_fitting_recovers_known_parameters():
     theta = np.array([truth[n] for n in spec.free_names])
     rng = np.random.default_rng(3)
     n = 8_000  # about as many trials as one real person
-    d = {
+    trial_data = {
         "strength": np.clip(np.round(rng.normal(16, 7, n)), 0, 32),
         "is_speed": np.arange(n) % 2 == 0,
         "rt": np.empty(n),
         "light": np.empty(n, dtype=bool),
         "source_light": np.zeros(n, dtype=bool),  # not used by this model
     }
-    q = unpack(theta, spec, d["is_speed"])
+    params = unpack(theta, spec, trial_data["is_speed"])
 
-    v = drift_light(q, d["strength"])
+    v = drift_light(params, trial_data["strength"])
     for speed in (False, True):  # s and A are scalars inside the simulator
-        i = d["is_speed"] == speed
-        s, A, gap = (q[p][i][0] for p in ("s", "A", "gap"))
-        d["rt"][i], d["light"][i] = simulate_race(v[i], 1 - v[i], s, A, A + gap, q["t0"], rng)
-    lapse = rng.random(d["rt"].size) < q["p_guess"]
-    d["rt"][lapse] = rng.uniform(0.2, 2.5, lapse.sum())
-    d["light"][lapse] = rng.random(lapse.sum()) < 0.5
+        i = trial_data["is_speed"] == speed
+        s, A, gap = (params[p][i][0] for p in ("s", "A", "gap"))
+        rt, light = simulate_race(v[i], 1 - v[i], s, A, A + gap, params["t0"], rng)
+        trial_data["rt"][i], trial_data["light"][i] = rt, light
+    lapse = rng.random(trial_data["rt"].size) < params["p_guess"]
+    trial_data["rt"][lapse] = rng.uniform(0.2, 2.5, lapse.sum())
+    trial_data["light"][lapse] = rng.random(lapse.sum()) < 0.5
 
-    estimate, ll = fit(spec, d, n_starts=2)
-    assert ll >= np.log(trial_density(theta, spec, d)).sum()  # at least as good as the truth
+    estimate, ll = fit(spec, trial_data, n_starts=2)
+    # At least as good as the truth:
+    assert ll >= np.log(trial_density(theta, spec, trial_data)).sum()
     found = dict(zip(spec.free_names, estimate))
     assert found["t0"] == pytest.approx(0.12, abs=0.04)
     assert found["midpoint"] == pytest.approx(15.0, abs=0.4)

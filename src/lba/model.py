@@ -94,6 +94,7 @@ def finishing_time_pdf_cdf(t, v, s, A, b):
     F = 1.0 + ((b - A - t * v) * Phi_A - (b - t * v) * Phi_0 + ts * (phi_A - phi_0)) / A
 
     # Rounding can push values marginally outside their valid range.
+    # therefore we use maximum and clip to avoid that
     return np.maximum(f, 0.0), np.clip(F, 0.0, 1.0)
 
 
@@ -128,7 +129,12 @@ def race_pdf(rt, v_win, v_lose, s, A, b, t0):
     """
     t = np.asarray(rt, dtype=float) - t0
     possible = t > 0  # nobody can answer before t0
-    t_safe = np.where(possible, t, 1.0)  # placeholder that avoids dividing by zero
+    # t_safe: same shape as t, with every t <= 0 replaced by 1.0. The formulas of
+    # Proposition 1 hold only for t > 0 (and divide by zero at t = 0), so we give
+    # them any positive time there; those entries are set to 0 on the last line.
+    # We keep the full shape instead of selecting t[possible], which would flatten
+    # the array and break broadcasting with v_win, e.g. (1, 461) times x (n_cells, 1).
+    t_safe = np.where(possible, t, 1.0)
 
     f_win, _ = finishing_time_pdf_cdf(t_safe, v_win, s, A, b)  # f(t; v_w)
     _, F_lose = finishing_time_pdf_cdf(t_safe, v_lose, s, A, b)  # F(t; v_l)

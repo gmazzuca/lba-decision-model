@@ -115,10 +115,11 @@ def predicted_densities(trials, parameters, model):
         # Number of trials in each combination, shape (len(part),).
         w = weights.loc[list(part[keys].itertuples(index=False, name=None))].to_numpy()
         # Arrays of shape (len(part), 1), so that p has shape (len(part), 461).
-        d = {k: v[:, None] for k, v in to_arrays(part).items()}
+        trial_data = {k: v[:, None] for k, v in to_arrays(part).items()}
         for answer in (0, 1):
             light = np.full((len(part), 1), bool(answer))
-            total[answer] += w @ trial_density(theta, spec, d, rt=RT_GRID[None, :], light=light)
+            p = trial_density(theta, spec, trial_data, rt=RT_GRID[None, :], light=light)
+            total[answer] += w @ p
     total /= len(trials)
     # The data only contain times in [RT_MIN, RT_MAX], so renormalise to that window.
     return total / (total.sum() * RT_STEP)

@@ -35,7 +35,7 @@ N_SLOW, N_TOTAL = 4, 600  # a few races in slow motion, then many quickly
 SLOWDOWN = 2.0  # slow-motion factor for the first races
 
 
-def simulate_paths(v_light, q, rng):
+def simulate_paths(v_light, params, rng):
     """Simulate N_TOTAL races, keeping start points and drifts so that we can draw them.
 
     Like `model.simulate_race`, for a single stimulus. Races that nobody finishes
@@ -45,7 +45,7 @@ def simulate_paths(v_light, q, rng):
     ----------
     v_light : float
         Mean drift v_light(x) toward "light"; the "dark" one is 1 - v_light.
-    q : dict of float
+    params : dict of float
         Named parameters of one person and instruction (from `fit.unpack`):
         uses "A", "gap" (b - A), "s" and "t0".
     rng : numpy.random.Generator
@@ -59,13 +59,14 @@ def simulate_paths(v_light, q, rng):
         winner  int: 0 if "light" finished first, 1 if "dark"
     """
     races = []
-    b = q["A"] + q["gap"]
+    b = params["A"] + params["gap"]
     while len(races) < N_TOTAL:
-        start, drift = rng.uniform(0, q["A"], 2), rng.normal([v_light, 1 - v_light], q["s"])
+        start = rng.uniform(0, params["A"], 2)
+        drift = rng.normal([v_light, 1 - v_light], params["s"])
         # Finishing times T = (b - K) / D, infinite when D <= 0. Shape (2,).
         time = np.where(drift > 0, (b - start) / np.where(drift > 0, drift, 1), np.inf)
         if np.isfinite(time.min()):  # redraw races that nobody finishes
-            races.append((start, drift, q["t0"] + time.min(), int(time.argmin())))
+            races.append((start, drift, params["t0"] + time.min(), int(time.argmin())))
     return races
 
 
@@ -84,12 +85,13 @@ def main():
     table = table[(table["model"] == MODEL) & (table["person"] == PERSON)]
     values = dict(zip(table["parameter"], table["value"]))
     spec = MODELS[MODEL]
-    q = unpack([values[n] for n in spec.free_names], spec, is_speed=False)
-    q = {k: float(v) for k, v in q.items()}
-    b = q["A"] + q["gap"]  # threshold b
-    drifts = [float(drift_light(q, strength)) for _, strength in COLUMNS]  # v_light(x) per column
+    params = unpack([values[n] for n in spec.free_names], spec, is_speed=False)
+    params = {k: float(v) for k, v in params.items()}
+    b = params["A"] + params["gap"]  # threshold b
+    # v_light(x) of the square in each column.
+    drifts = [float(drift_light(params, strength)) for _, strength in COLUMNS]
     rng = np.random.default_rng(7)
-    races = [simulate_paths(v, q, rng) for v in drifts]
+    races = [simulate_paths(v, params, rng) for v in drifts]
 
     fig, axes = plt.subplots(2, 2, figsize=(9, 5.6), sharex=True,
                              gridspec_kw={"height_ratios": [1.15, 1]})
@@ -108,7 +110,7 @@ def main():
         top.set(title=title, ylim=(0, b * 1.2), xlim=(0, T_MAX), yticks=[])
         top.grid(False)
         top.axhline(b, color=MUTED, lw=1.5, ls=(0, (6, 4)))
-        top.axvspan(0, q["t0"], color=GRID, alpha=0.6, lw=0)
+        top.axvspan(0, params["t0"], color=GRID, alpha=0.6, lw=0)
         top.text(T_MAX, b * 1.03, "decision threshold", ha="right", va="bottom", fontsize=9,
                  color=MUTED)
         lines = [top.plot([], [], color=c, lw=2.6)[0] for c in COLORS]
@@ -145,10 +147,11 @@ def main():
         start, drift, rt, first = races[col][n]
         t = min(now, rt)
         for i, line in enumerate(lines):
-            if t <= q["t0"]:
+            if t <= params["t0"]:
                 line.set_data([0, t], [start[i]] * 2)  # still only looking
             else:
-                line.set_data([0, q["t0"], t], [start[i]] * 2 + [start[i] + drift[i] * (t - q["t0"])])
+                height = start[i] + drift[i] * (t - params["t0"])
+                line.set_data([0, params["t0"], t], [start[i], start[i], height])
         decided = now >= rt
         winner.set_data([rt] if decided else [], [b] if decided else [])
         winner.set_color(COLORS[first])
@@ -204,10 +207,10 @@ def main():
             writer.grab_frame()
         # Part 3: overlay the exact formula that is fitted to the data.
         caption.set_text("Black: the exact formula for these distributions, which is what we fit to data.")
-        t = np.linspace(q["t0"] + 1e-3, T_MAX, 400)
+        t = np.linspace(params["t0"] + 1e-3, T_MAX, 400)
         for col, v in enumerate(drifts):
             for curve, v_win, sign in zip(panels[col][3], (v, 1 - v), (1, -1)):
-                density = race_pdf(t, v_win, 1 - v_win, q["s"], q["A"], b, q["t0"])
+                density = race_pdf(t, v_win, 1 - v_win, params["s"], params["A"], b, params["t0"])
                 curve.set_data(t, sign * density * N_TOTAL * BIN)
         for _ in range(3 * FPS):
             writer.grab_frame()
