@@ -96,11 +96,15 @@ The data are from Experiment 1 of Ratcliff & Rouder (1998), distributed as `rr98
 ## Run it
 
 ```bash
-pip install -e ".[dev]"
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt    # the exact versions the results were made with
+pip install -e . --no-deps         # this package, without touching those versions
 pytest                             # under a minute
 python scripts/run_analysis.py     # all fits and figures, about two minutes on 12 cores
 python scripts/make_animation.py   # the animation, needs ffmpeg
 ```
+
+`pyproject.toml` lists the direct dependencies. `requirements.txt` pins every package, including the indirect ones, and notes which package needs each; it is generated from `pyproject.toml` with [pip-tools](https://github.com/jazzband/pip-tools), using the command in its header.
 
 ```
 src/lba/    data.py      download and load the trials
