@@ -4,6 +4,12 @@
 
 Uses the fitted parameters of one real person, so this is the actual model at work:
 the same person, the same threshold, and only the stimulus differs between columns.
+
+Companion document: Figure 1 and Sections 2.1-2.2, docs/companion.pdf. Each race
+draws starts K ~ Uniform(0, A) and drifts D ~ Normal(v, s^2) for the "light" and
+"dark" accumulators, with v = v_light(x) and v_dark(x) = 1 - v_light(x) from
+equation (5). The black curves of the last part are the race density g of
+equation (4).
 """
 
 import shutil
@@ -30,11 +36,33 @@ SLOWDOWN = 2.0  # slow-motion factor for the first races
 
 
 def simulate_paths(v_light, q, rng):
-    """Like model.simulate_race, but keep start points and drifts so we can draw them."""
+    """Simulate N_TOTAL races, keeping start points and drifts so that we can draw them.
+
+    Like `model.simulate_race`, for a single stimulus. Races that nobody finishes
+    (both drifts negative) are redrawn.
+
+    Parameters
+    ----------
+    v_light : float
+        Mean drift v_light(x) toward "light"; the "dark" one is 1 - v_light.
+    q : dict of float
+        Named parameters of one person and instruction (from `fit.unpack`):
+        uses "A", "gap" (b - A), "s" and "t0".
+    rng : numpy.random.Generator
+
+    Returns
+    -------
+    races : list of N_TOTAL tuples (start, drift, rt, winner)
+        start   array, shape (2,): starting points K of ("light", "dark")
+        drift   array, shape (2,): drifts D of ("light", "dark")
+        rt      float: response time r_t = t0 + min(T_light, T_dark), seconds
+        winner  int: 0 if "light" finished first, 1 if "dark"
+    """
     races = []
     b = q["A"] + q["gap"]
     while len(races) < N_TOTAL:
         start, drift = rng.uniform(0, q["A"], 2), rng.normal([v_light, 1 - v_light], q["s"])
+        # Finishing times T = (b - K) / D, infinite when D <= 0. Shape (2,).
         time = np.where(drift > 0, (b - start) / np.where(drift > 0, drift, 1), np.inf)
         if np.isfinite(time.min()):  # redraw races that nobody finishes
             races.append((start, drift, q["t0"] + time.min(), int(time.argmin())))
@@ -42,6 +70,12 @@ def simulate_paths(v_light, q, rng):
 
 
 def main():
+    """Simulate the races, draw them frame by frame, and write figures/race.mp4 and race.gif.
+
+    Returns
+    -------
+    None.
+    """
     if shutil.which("ffmpeg") is None:
         raise SystemExit("This script needs ffmpeg: https://ffmpeg.org")
 
@@ -52,8 +86,8 @@ def main():
     spec = MODELS[MODEL]
     q = unpack([values[n] for n in spec.free_names], spec, is_speed=False)
     q = {k: float(v) for k, v in q.items()}
-    b = q["A"] + q["gap"]
-    drifts = [float(drift_light(q, strength)) for _, strength in COLUMNS]
+    b = q["A"] + q["gap"]  # threshold b
+    drifts = [float(drift_light(q, strength)) for _, strength in COLUMNS]  # v_light(x) per column
     rng = np.random.default_rng(7)
     races = [simulate_paths(v, q, rng) for v in drifts]
 
@@ -91,7 +125,22 @@ def main():
     axes[1, 0].set_ylabel("Number of answers")
 
     def draw_race(col, n, now):
-        """Draw race number n of a column at time `now`; return True once it is decided."""
+        """Draw race number n of a column as it stands at time `now`.
+
+        Parameters
+        ----------
+        col : int
+            Column: 0 for the easy square, 1 for the hard one.
+        n : int
+            Index of the race in races[col].
+        now : float
+            Time since the square appeared, seconds. np.inf draws the end.
+
+        Returns
+        -------
+        decided : bool
+            True once `now` has reached the race's response time r_t.
+        """
         lines, winner, *_ = panels[col]
         start, drift, rt, first = races[col][n]
         t = min(now, rt)
@@ -106,7 +155,21 @@ def main():
         return decided
 
     def draw_histogram(col, n):
-        """Histogram of the first n races of a column."""
+        """Update the histogram of response times of the first n races of a column.
+
+        "light" answers are drawn upwards and "dark" answers downwards.
+
+        Parameters
+        ----------
+        col : int
+            Column: 0 for the easy square, 1 for the hard one.
+        n : int
+            Number of finished races to include.
+
+        Returns
+        -------
+        None.
+        """
         _, _, bars, _, share, ax = panels[col]
         rt = np.array([r[2] for r in races[col][:n]])
         first = np.array([r[3] for r in races[col][:n]], dtype=int)

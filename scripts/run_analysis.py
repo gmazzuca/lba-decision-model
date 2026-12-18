@@ -1,5 +1,9 @@
 """Fit every model, score it on unseen sessions, and draw the figures.
 
+Companion document: Sections 3 and 4, docs/companion.pdf. For every model this
+computes theta_hat and l(theta_hat) (equation (7)), the BIC (Section 3.3) and the
+held-out score of equation (9), and writes them to results/.
+
     python scripts/run_analysis.py              # everything
     python scripts/run_analysis.py --figures    # redraw figures from saved results
 """
@@ -24,22 +28,62 @@ from lba.fit import MODELS, fit, held_out_scores
 ROOT = Path(__file__).resolve().parents[1]
 RESULTS, FIGURES = ROOT / "results", ROOT / "figures"
 BASELINE = "logistic regression"
-T0_GRID = np.round(np.arange(0.02, 0.24, 0.02), 2)
+T0_GRID = np.round(np.arange(0.02, 0.24, 0.02), 2)  # values at which t0 is held fixed, seconds
 
 TRIALS = load_trials()  # at module level so that worker processes have it too
 
 
 def groups(spec):
-    """Who gets a separate fit: everybody together, or each person alone."""
+    """Who gets a separate fit: everybody together, or each person j alone.
+
+    Parameters
+    ----------
+    spec : fit.ModelSpec
+
+    Returns
+    -------
+    groups : list of str
+        ["all"] for a pooled model, else the person ids ["jf", "kr", "nh"].
+    """
     return ["all"] if spec.pooled else sorted(TRIALS["id"].unique())
 
 
 def subset(who):
+    """Trials of one group.
+
+    Parameters
+    ----------
+    who : str
+        "all" or a person id.
+
+    Returns
+    -------
+    trials : pandas.DataFrame
+        All trials if who == "all", else the trials of that person.
+    """
     return TRIALS if who == "all" else TRIALS[TRIALS["id"] == who]
 
 
 def run_job(job):
-    """One independent piece of work, so that everything can run in parallel."""
+    """Run one independent piece of work, so that everything can run in parallel.
+
+    Parameters
+    ----------
+    job : tuple (kind, model, who, value)
+        kind  "fit":      fit `model` to all trials of `who` (value is None)
+              "fold":     held-out score for fold k = value (equation (9))
+              "baseline": the same for the logistic regression, fold k = value
+              "profile":  fit with t0 held at value (seconds)
+        model name of the model, a key of MODELS (or BASELINE)
+        who   "all" or a person id
+
+    Returns
+    -------
+    "fit":      (theta_hat, l_hat), array of shape (len(theta),) and float
+    "fold":     list of dicts, one per person (see fit.held_out_scores)
+    "baseline": list with one dict (see baseline.held_out_scores)
+    "profile":  float, the maximised l(theta) with t0 fixed
+    """
     kind, model, who, value = job
     trials = subset(who)
     if kind == "baseline":
@@ -53,6 +97,19 @@ def run_job(job):
 
 
 def analyse():
+    """Run every fit, held-out score and t0 profile, and write the results.
+
+    Returns
+    -------
+    None. Writes four CSV files to results/:
+        model_comparison.csv  one row per model: n_parameters (d), log_likelihood
+                              (sum of l(theta_hat) over the fits), bic
+                              (d log N - 2 l), held_out_per_trial (the score of
+                              equation (9))
+        held_out_by_fold.csv  one row per model, person j and fold k
+        parameters.csv        one row per model, person and entry of theta_hat
+        t0_profile.csv        one row per model, person and fixed t0
+    """
     jobs = []
     for name, spec in MODELS.items():
         for who in groups(spec):
@@ -106,7 +163,13 @@ def analyse():
 
 
 def report():
-    """Print the numbers quoted in the README."""
+    """Print the numbers quoted in the README, read from results/.
+
+    Returns
+    -------
+    None. Prints the model comparison, the number of (person, fold) pairs in
+    which "+ evidence" beats each other model, and the scores on answers alone.
+    """
     print(pd.read_csv(RESULTS / "model_comparison.csv").to_string(index=False))
     by_fold = pd.read_csv(RESULTS / "held_out_by_fold.csv")
     per_trial = by_fold["log_likelihood"] / by_fold["n_trials"]
@@ -125,6 +188,12 @@ def report():
 
 
 def draw():
+    """Draw all figures from the CSV files in results/ into figures/.
+
+    Returns
+    -------
+    None.
+    """
     FIGURES.mkdir(exist_ok=True)
     comparison = pd.read_csv(RESULTS / "model_comparison.csv")
     parameters = pd.read_csv(RESULTS / "parameters.csv")
