@@ -1,9 +1,19 @@
 """Load the Ratcliff & Rouder (1998) brightness data.
 
+Companion document: Section 1 ("The experiment"), docs/companion.pdf.
+
 Three people saw squares made of black and white pixels and judged each one
 "dark" or "light", in blocks that stressed either speed or accuracy.
 
-`strength` runs from 0 (all black) to 32 (all white).
+Notation (same symbols as the companion)
+----------------------------------------
+    i        index of a trial
+    x_i      brightness of the square, from 0 (all black) to 32 (all white),
+             column `strength`
+    r_{t,i}  response time in seconds, column `rt`, between RT_MIN and RT_MAX
+    N        number of trials after removing outliers, N = 23,848
+    j        a person, column `id`
+    k        a fold, column `fold`, from 0 to N_FOLDS - 1 (Section 4.1)
 
 A warning about the column `correct`
 ------------------------------------
@@ -19,7 +29,6 @@ import urllib.request
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 import pyreadr  # reads R data files
 
 # The data belong to the R package rtdists, so this repository does not include them.
@@ -31,14 +40,27 @@ DATA_URL = (
 DATA_SHA256 = "91ff255d3cb557fc98692517163eb5b9615d4e6e05e98992b3a0d164945724d8"
 DATA_PATH = Path(__file__).resolve().parents[2] / "data" / "rr98.rda"
 
-# Without the flagged outliers, response times lie in this range (seconds).
+# Without the flagged outliers, response times lie in this range (seconds):
+# 0.2 <= r_{t,i} <= 2.5 (Section 1). The lapse density of equation (6) is
+# uniform on it.
 RT_MIN, RT_MAX = 0.2, 2.5
 
-N_FOLDS = 5
+N_FOLDS = 5  # number of cross-validation folds k = 0, ..., 4 in equation (9)
 
 
 def download_data(path=DATA_PATH):
-    """Fetch the data from the rtdists repository (58 KB, only needed once)."""
+    """Download the data file from the rtdists repository (58 KB, only needed once).
+
+    Parameters
+    ----------
+    path : pathlib.Path
+        Where to save the file.
+
+    Returns
+    -------
+    None. The file is written to `path`. Raises RuntimeError if its checksum is
+    not DATA_SHA256.
+    """
     print(f"Downloading the data from {DATA_URL}")
     with urllib.request.urlopen(DATA_URL, timeout=30) as response:
         content = response.read()
@@ -49,7 +71,30 @@ def download_data(path=DATA_PATH):
 
 
 def load_trials(path=DATA_PATH):
-    """One row per trial, with the few extra columns the models need."""
+    """Read the data, remove the outliers, and add the columns the models need.
+
+    Parameters
+    ----------
+    path : pathlib.Path
+        Location of rr98.rda. Downloaded first if missing.
+
+    Returns
+    -------
+    trials : pandas.DataFrame, N = 23,848 rows (one per trial i)
+        The original columns, among them
+            id          person j ("jf", "kr" or "nh")
+            session     number of the recording session
+            instruction "speed" or "accuracy"
+            strength    brightness x_i, from 0 to 32
+            source      "dark" or "light": the hidden distribution x_i was drawn from
+            response    "dark" or "light": the answer given
+            rt          response time r_{t,i}, in seconds
+        plus these added ones
+            correct     bool, response == source
+            light       bool, True if the answer was "light"
+            is_speed    bool, True if speed was stressed
+            fold        int in 0..4, the fold k of the trial (whole sessions)
+    """
     if not path.exists():
         download_data(path)
     trials = pyreadr.read_r(str(path))["rr98"]
@@ -60,15 +105,33 @@ def load_trials(path=DATA_PATH):
     trials["correct"] = trials["correct"].astype(bool)
     trials["light"] = trials["response"] == "light"
     trials["is_speed"] = trials["instruction"] == "speed"
-    # Cross-validation folds are made of whole sessions. Trials from one sitting
-    # resemble each other, so splitting them at random would make the held-out
-    # score look better than it should.
+    # Cross-validation folds are made of whole sessions (Section 4.3). Trials from
+    # one sitting resemble each other, so splitting them at random would make the
+    # held-out score look better than it should.
     trials["fold"] = (trials["session"] - trials["session"].min()) % N_FOLDS
     return trials
 
 
 def to_arrays(trials):
-    """Plain NumPy arrays: much faster than pandas inside the optimiser."""
+    """Convert a table of n trials into plain NumPy arrays, much faster inside the optimiser.
+
+    The returned dictionary is called `trial_data` everywhere in fit.py.
+
+    Parameters
+    ----------
+    trials : pandas.DataFrame, n rows
+        Output of `load_trials`, or any subset of its rows.
+
+    Returns
+    -------
+    trial_data : dict of arrays, each of shape (n,)
+        "rt"           float, response times r_{t,i} in seconds
+        "strength"     float, brightness x_i from 0 to 32
+        "is_speed"     bool, True if speed was stressed
+        "correct"      bool, True if the answer matched the hidden source
+        "light"        bool, True if the answer was "light"
+        "source_light" bool, True if x_i was drawn from the "light" distribution
+    """
     return {
         "rt": trials["rt"].to_numpy(float),
         "strength": trials["strength"].to_numpy(float),
@@ -80,5 +143,17 @@ def to_arrays(trials):
 
 
 def strength_bins(trials):
-    """Group the 33 strengths into 11 bins of 3, labelled by their middle value."""
+    """Group the 33 brightness values x_i into 11 bins of 3, labelled by their middle value.
+
+    Bins are 0-2 -> 1, 3-5 -> 4, ..., 30-32 -> 31. Used only for the figures.
+
+    Parameters
+    ----------
+    trials : pandas.DataFrame or dict with a "strength" column, n trials
+
+    Returns
+    -------
+    bins : array, shape (n,)
+        Middle brightness of the bin of each trial.
+    """
     return (np.asarray(trials["strength"]) // 3) * 3 + 1
