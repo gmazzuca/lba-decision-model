@@ -24,12 +24,19 @@ scored as an error. `correct` is therefore a noisy label, and the better models
 here predict the response itself (`light`) instead.
 """
 
+from __future__ import annotations
+
 import hashlib
+import os
 import urllib.request
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 import numpy as np
+import pandas as pd
 import pyreadr  # reads R data files
+from numpy.typing import NDArray
 
 # The data belong to the R package rtdists, so this repository does not include them.
 # The address points to one exact version, and the checksum confirms we received it.
@@ -38,7 +45,6 @@ DATA_URL = (
     "b3f16596a6260770adfa27208f904f5384e605d7/data/rr98.rda"
 )
 DATA_SHA256 = "91ff255d3cb557fc98692517163eb5b9615d4e6e05e98992b3a0d164945724d8"
-DATA_PATH = Path(__file__).resolve().parents[2] / "data" / "rr98.rda"
 
 # Without the flagged outliers, response times lie in this range (seconds):
 # 0.2 <= r_{t,i} <= 2.5 (Section 1). The lapse density of equation (6) is
@@ -48,35 +54,66 @@ RT_MIN, RT_MAX = 0.2, 2.5
 N_FOLDS = 5  # number of cross-validation folds k = 0, ..., 4 in equation (9)
 
 
-def download_data(path=DATA_PATH):
+def resolve_data_path() -> Path:
+    """Resolve the location of `rr98.rda` safely for both checkouts and wheel installs.
+
+    Precedence:
+      1. `LBA_DATA_DIR` environment variable, if set.
+      2. `<repo>/data/rr98.rda` when running inside a source checkout (detected via
+         a sibling `pyproject.toml`) or when `./data/rr98.rda` already exists in cwd.
+      3. `~/.cache/lba-decision-model/rr98.rda` for non-editable wheel installs.
+    """
+    env_dir = os.environ.get("LBA_DATA_DIR")
+    if env_dir:
+        return Path(env_dir).expanduser() / "rr98.rda"
+
+    repo_root = Path(__file__).resolve().parents[2]
+    if (repo_root / "pyproject.toml").is_file():
+        return repo_root / "data" / "rr98.rda"
+
+    cwd_candidate = Path.cwd() / "data" / "rr98.rda"
+    if cwd_candidate.is_file():
+        return cwd_candidate
+
+    return Path.home() / ".cache" / "lba-decision-model" / "rr98.rda"
+
+
+DATA_PATH: Path = resolve_data_path()
+
+
+def download_data(path: Path | None = None) -> Path:
     """Download the data file from the rtdists repository (58 KB, only needed once).
 
     Parameters
     ----------
-    path : pathlib.Path
-        Where to save the file.
+    path : pathlib.Path, optional
+        Where to save the file. Defaults to `resolve_data_path()`.
 
     Returns
     -------
-    None. The file is written to `path`. Raises RuntimeError if its checksum is
-    not DATA_SHA256.
+    path : pathlib.Path
+        Location where the verified file was written. Raises RuntimeError if
+        its SHA-256 checksum does not match DATA_SHA256.
     """
+    target = resolve_data_path() if path is None else Path(path)
     print(f"Downloading the data from {DATA_URL}")
     with urllib.request.urlopen(DATA_URL, timeout=30) as response:
-        content = response.read()
+        content: bytes = response.read()
     if hashlib.sha256(content).hexdigest() != DATA_SHA256:
         raise RuntimeError("The downloaded data file is not the expected version.")
-    path.parent.mkdir(exist_ok=True)
-    path.write_bytes(content)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(content)
+    return target
 
 
-def load_trials(path=DATA_PATH):
+def load_trials(path: Path | None = None) -> pd.DataFrame:
     """Read the data, remove the outliers, and add the columns the models need.
 
     Parameters
     ----------
-    path : pathlib.Path
-        Location of rr98.rda. Downloaded first if missing.
+    path : pathlib.Path, optional
+        Location of rr98.rda. Downloaded first if missing. Defaults to
+        `resolve_data_path()`.
 
     Returns
     -------
@@ -95,9 +132,10 @@ def load_trials(path=DATA_PATH):
             is_speed    bool, True if speed was stressed
             fold        int in 0..4, the fold k of the trial (whole sessions)
     """
-    if not path.exists():
-        download_data(path)
-    trials = pyreadr.read_r(str(path))["rr98"]
+    target = resolve_data_path() if path is None else Path(path)
+    if not target.exists():
+        download_data(target)
+    trials: pd.DataFrame = pyreadr.read_r(str(target))["rr98"]
     # R factors arrive as pandas categories; plain text is simpler to work with.
     for column in ("id", "instruction", "source", "response"):
         trials[column] = trials[column].astype(str)
@@ -112,7 +150,7 @@ def load_trials(path=DATA_PATH):
     return trials
 
 
-def to_arrays(trials):
+def to_arrays(trials: pd.DataFrame) -> dict[str, NDArray[Any]]:
     """Convert a table of n trials into plain NumPy arrays, much faster inside the optimiser.
 
     The returned dictionary is called `trial_data` everywhere in fit.py.
@@ -133,27 +171,33 @@ def to_arrays(trials):
         "source_light" bool, True if x_i was drawn from the "light" distribution
     """
     return {
-        "rt": trials["rt"].to_numpy(float),
-        "strength": trials["strength"].to_numpy(float),
-        "is_speed": trials["is_speed"].to_numpy(bool),
-        "correct": trials["correct"].to_numpy(bool),
-        "light": trials["light"].to_numpy(bool),
-        "source_light": (trials["source"] == "light").to_numpy(bool),
+        "rt": trials["rt"].to_numpy(dtype=float),
+        "strength": trials["strength"].to_numpy(dtype=float),
+        "is_speed": trials["is_speed"].to_numpy(dtype=bool),
+        "correct": trials["correct"].to_numpy(dtype=bool),
+        "light": trials["light"].to_numpy(dtype=bool),
+        "source_light": (trials["source"] == "light").to_numpy(dtype=bool),
     }
 
 
-def strength_bins(trials):
+def strength_bins(trials: pd.DataFrame | Mapping[str, Any]) -> NDArray[np.int_]:
     """Group the 33 brightness values x_i into 11 bins of 3, labelled by their middle value.
 
     Bins are 0-2 -> 1, 3-5 -> 4, ..., 30-32 -> 31. Used only for the figures.
 
     Parameters
     ----------
-    trials : pandas.DataFrame or dict with a "strength" column, n trials
+    trials : pandas.DataFrame or mapping with a "strength" entry, n trials
 
     Returns
     -------
-    bins : array, shape (n,)
+    bins : array of int, shape (n,)
         Middle brightness of the bin of each trial.
     """
-    return (np.asarray(trials["strength"]) // 3) * 3 + 1
+    return (np.asarray(trials["strength"], dtype=int) // 3) * 3 + 1
+
+
+def main() -> None:
+    """CLI smoke check: verify dataset path and print trial summary."""
+    trials = load_trials()
+    print(f"Loaded {len(trials):,} trials for {sorted(trials['id'].unique())} from {resolve_data_path()}")

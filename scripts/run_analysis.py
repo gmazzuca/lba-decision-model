@@ -6,7 +6,10 @@ held-out score of equation (9), and writes them to results/.
 
     python scripts/run_analysis.py              # everything
     python scripts/run_analysis.py --figures    # redraw figures from saved results
+    python scripts/run_analysis.py --figures --random-cv  # also print random 5-fold CV score
 """
+
+from __future__ import annotations
 
 import os
 
@@ -17,76 +20,45 @@ for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
 import argparse
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import numpy as np
 import pandas as pd
 
 from lba import baseline, plots
-from lba.data import N_FOLDS, load_trials, to_arrays
-from lba.fit import MODELS, fit, held_out_scores
+from lba.data import N_FOLDS, load_trials, strength_bins, to_arrays
+from lba.fit import MODELS, ModelSpec, fit, held_out_scores, log_likelihood
 
 ROOT = Path(__file__).resolve().parents[1]
 RESULTS, FIGURES = ROOT / "results", ROOT / "figures"
 BASELINE = "logistic regression"
 T0_GRID = np.round(np.arange(0.02, 0.24, 0.02), 2)  # values at which t0 is held fixed, seconds
 
-TRIALS = load_trials()  # at module level so that worker processes have it too
+_WORKER_TRIALS: pd.DataFrame | None = None
 
 
-def groups(spec):
-    """Who gets a separate fit: everybody together, or each person j alone.
-
-    Parameters
-    ----------
-    spec : fit.ModelSpec
-
-    Returns
-    -------
-    groups : list of str
-        ["all"] for a pooled model, else the person ids ["jf", "kr", "nh"].
-    """
-    return ["all"] if spec.pooled else sorted(TRIALS["id"].unique())
+def _init_worker(trials: pd.DataFrame) -> None:
+    """Store the trials table once per worker process (avoids import-time I/O)."""
+    global _WORKER_TRIALS
+    _WORKER_TRIALS = trials
 
 
-def subset(who):
-    """Trials of one group.
-
-    Parameters
-    ----------
-    who : str
-        "all" or a person id.
-
-    Returns
-    -------
-    trials : pandas.DataFrame
-        All trials if who == "all", else the trials of that person.
-    """
-    return TRIALS if who == "all" else TRIALS[TRIALS["id"] == who]
+def groups(spec: ModelSpec, trials: pd.DataFrame) -> list[str]:
+    """Who gets a separate fit: everybody together, or each person j alone."""
+    return ["all"] if spec.pooled else sorted(trials["id"].unique())
 
 
-def run_job(job):
-    """Run one independent piece of work, so that everything can run in parallel.
+def subset(trials: pd.DataFrame, who: str) -> pd.DataFrame:
+    """Trials of one group ("all" or a single participant id)."""
+    return trials if who == "all" else trials[trials["id"] == who]
 
-    Parameters
-    ----------
-    job : tuple (kind, model, who, value)
-        kind  "fit":      fit `model` to all trials of `who` (value is None)
-              "fold":     held-out score for fold k = value (equation (9))
-              "baseline": the same for the logistic regression, fold k = value
-              "profile":  fit with t0 held at value (seconds)
-        model name of the model, a key of MODELS (or BASELINE)
-        who   "all" or a person id
 
-    Returns
-    -------
-    "fit":      (theta_hat, l_hat), array of shape (len(theta),) and float
-    "fold":     list of dicts, one per person (see fit.held_out_scores)
-    "baseline": list with one dict (see baseline.held_out_scores)
-    "profile":  float, the maximised l(theta) with t0 fixed
-    """
+def run_job(job: tuple[str, str, str, Any]) -> Any:
+    """Run one independent piece of work inside a worker process."""
+    if _WORKER_TRIALS is None:
+        raise RuntimeError("Worker process was not initialized with trials data.")
     kind, model, who, value = job
-    trials = subset(who)
+    trials = subset(_WORKER_TRIALS, who)
     if kind == "baseline":
         return [baseline.held_out_scores(trials, value)]
     spec = MODELS[model]
@@ -97,45 +69,31 @@ def run_job(job):
     return fit(spec, to_arrays(trials), n_starts=2, fixed={"t0": value})[1]  # "profile"
 
 
-def analyse():
-    """Run every fit, held-out score and t0 profile, and write the results.
-
-    Returns
-    -------
-    None. Writes four CSV files to results/:
-        model_comparison.csv  one row per model: n_parameters (d), log_likelihood
-                              (sum of l(theta_hat) over the fits), bic
-                              (d log N - 2 l), held_out_per_trial (the score of
-                              equation (9))
-        held_out_by_fold.csv  one row per model, person j and fold k
-        parameters.csv        one row per model, person and entry of theta_hat
-        t0_profile.csv        one row per model, person and fixed t0
-    """
-    jobs = []
+def analyse(trials: pd.DataFrame) -> None:
+    """Run every fit, held-out score and t0 profile, and write the CSV tables to results/."""
+    jobs: list[tuple[str, str, str, Any]] = []
     for name, spec in MODELS.items():
-        for who in groups(spec):
+        for who in groups(spec, trials):
             jobs.append(("fit", name, who, None))
             jobs += [("fold", name, who, k) for k in range(N_FOLDS)]
-    people = sorted(TRIALS["id"].unique())
+    people = sorted(trials["id"].unique())
     jobs += [("baseline", BASELINE, who, k) for who in people for k in range(N_FOLDS)]
-    # How much worse does the fit get when t0 is forced to a given value?
     for name in ("+ stimulus", "+ evidence"):
-        for who in groups(MODELS[name]):
-            jobs += [("profile", name, who, t0) for t0 in T0_GRID]
+        for who in groups(MODELS[name], trials):
+            jobs += [("profile", name, who, float(t0)) for t0 in T0_GRID]
 
-    with ProcessPoolExecutor() as pool:
+    with ProcessPoolExecutor(initializer=_init_worker, initargs=(trials,)) as pool:
         done = dict(zip(jobs, pool.map(run_job, jobs)))
 
     by_fold = pd.DataFrame(
         [{"model": j[1], **row} for j in jobs if j[0] in ("fold", "baseline") for row in done[j]]
     )
-    n = len(TRIALS)
+    n = len(trials)
     comparison, parameters = [], []
     for name, spec in MODELS.items():
-        # A "fit" job returns (theta_hat, l_hat); see run_job.
         fits = {
             who: cast(tuple[np.ndarray, float], done["fit", name, who, None])
-            for who in groups(spec)
+            for who in groups(spec, trials)
         }
         k = sum(len(theta) for theta, _ in fits.values())
         total = sum(ll for _, ll in fits.values())
@@ -167,14 +125,23 @@ def analyse():
     pd.DataFrame(profile).round(3).to_csv(RESULTS / "t0_profile.csv", index=False)
 
 
-def report():
-    """Print the numbers quoted in the README, read from results/.
+def random_split_score(trials: pd.DataFrame, seed: int = 0) -> float:
+    """5-fold random-trial CV score for '+ evidence' (illustrates session leakage)."""
+    spec = MODELS["+ evidence"]
+    rng = np.random.default_rng(seed)
+    total_ll = 0.0
+    for _, part in trials.groupby("id"):
+        folds = rng.integers(0, N_FOLDS, size=len(part))
+        for k in range(N_FOLDS):
+            train_data = to_arrays(part.iloc[folds != k])
+            test_data = to_arrays(part.iloc[folds == k])
+            theta_hat, _ = fit(spec, train_data, n_starts=2, seed=seed)
+            total_ll += log_likelihood(theta_hat, spec, test_data)
+    return total_ll / len(trials)
 
-    Returns
-    -------
-    None. Prints the model comparison, the number of (person, fold) pairs in
-    which "+ evidence" beats each other model, and the scores on answers alone.
-    """
+
+def report(trials: pd.DataFrame, include_random_cv: bool = False) -> None:
+    """Print every summary number quoted in README.md and docs/companion.pdf."""
     print(pd.read_csv(RESULTS / "model_comparison.csv").to_string(index=False))
     by_fold = pd.read_csv(RESULTS / "held_out_by_fold.csv")
     per_trial = by_fold["log_likelihood"] / by_fold["n_trials"]
@@ -191,28 +158,73 @@ def report():
     print("\nPredicting only the answer, on unseen sessions (per trial)")
     print(total[columns].div(total["n_trials"], axis=0).round(4).to_string())
 
+    parameters = pd.read_csv(RESULTS / "parameters.csv")
+    p5 = parameters[parameters["model"] == "+ evidence"].pivot(
+        index="person", columns="parameter", values="value"
+    )
+    span_acc = (p5["v_white[accuracy]"] - p5["v_black[accuracy]"]) / p5["s[accuracy]"]
+    span_spd = (p5["v_white[speed]"] - p5["v_black[speed]"]) / p5["s[speed]"]
+    scale_c = p5["s[accuracy]"] / p5["s[speed]"]
+    span_table = pd.DataFrame(
+        {
+            "span_accuracy": span_acc.round(2),
+            "span_speed": span_spd.round(2),
+            "scale_c (s_acc/s_spd)": scale_c.round(2),
+        }
+    )
+    print("\nGauge-invariant drift-to-noise span (v_white - v_black) / s and scale factor c")
+    print(span_table.to_string())
 
-def draw():
-    """Draw all figures from the CSV files in results/ into figures/.
+    center_acc = trials[(strength_bins(trials) == 16) & (~trials["is_speed"])]
+    pred_center = plots.predicted_densities(center_acc, parameters, "+ evidence").sum(axis=0)
+    obs_q90 = float(center_acc["rt"].quantile(0.9))
+    pred_q90 = float(plots._quantile(pred_center, 0.9))
+    print(
+        f"\nAmbiguous accuracy bin (x in 15..17) 90th-percentile RT: "
+        f"predicted {pred_q90:.2f} s vs observed {obs_q90:.2f} s"
+    )
 
-    Returns
-    -------
-    None.
-    """
+    jf_acc = trials[(trials["id"] == "jf") & (~trials["is_speed"])]
+    jf_medians = jf_acc.groupby("session")["rt"].median()
+    first_sess = int(jf_medians.index.min())
+    later = jf_medians.loc[jf_medians.index > first_sess]
+    print(
+        f"Participant jf accuracy median RT: session {first_sess} = {jf_medians.loc[first_sess]:.2f} s; "
+        f"later sessions = {later.min():.2f}-{later.max():.2f} s"
+    )
+
+    if include_random_cv:
+        r_score = random_split_score(trials)
+        print(f"Random 5-fold CV score ('+ evidence'): {r_score:.3f} per trial")
+
+
+def draw(trials: pd.DataFrame) -> None:
+    """Draw all figures from the CSV files in results/ into figures/."""
     FIGURES.mkdir(exist_ok=True)
     comparison = pd.read_csv(RESULTS / "model_comparison.csv")
     parameters = pd.read_csv(RESULTS / "parameters.csv")
     profile = pd.read_csv(RESULTS / "t0_profile.csv")
     plots.model_comparison(comparison, FIGURES / "model_comparison.png")
-    plots.choices_and_times(TRIALS, parameters, FIGURES / "choices_and_times.png")
-    plots.rt_distributions(TRIALS, parameters, FIGURES / "rt_distributions.png")
+    plots.choices_and_times(trials, parameters, FIGURES / "choices_and_times.png")
+    plots.rt_distributions(trials, parameters, FIGURES / "rt_distributions.png")
     plots.t0_profile(profile, FIGURES / "t0_profile.png")
 
 
-if __name__ == "__main__":
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--figures", action="store_true", help="only redraw the figures")
-    if not parser.parse_args().figures:
-        analyse()
-    report()
-    draw()
+    parser.add_argument(
+        "--random-cv",
+        action="store_true",
+        help="also compute the random 5-fold CV leakage diagnostic",
+    )
+    cli_args = parser.parse_args()
+    trials = load_trials()
+    if not cli_args.figures:
+        analyse(trials)
+    report(trials, include_random_cv=cli_args.random_cv)
+    draw(trials)
+
+
+if __name__ == "__main__":
+    main()

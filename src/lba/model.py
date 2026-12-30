@@ -28,30 +28,47 @@ Notation (same symbols as the companion)
 Shapes: every function here broadcasts with NumPy rules. Scalars and arrays can
 be mixed, and the output has the broadcast shape of the inputs.
 
-Reference: Brown & Heathcote (2008), Cognitive Psychology 57, 153-178.
+References
+----------
+- Brown & Heathcote (2008), Cognitive Psychology 57(3), 153-178.
+- Terry et al. (2015), Journal of Mathematical Psychology 68-69, 49-58.
 """
 
+from __future__ import annotations
+
 import numpy as np
+from numpy.typing import ArrayLike, NDArray
 from scipy.special import ndtr  # standard normal distribution function Phi
 
-_SQRT_2PI = np.sqrt(2.0 * np.pi)
+_SQRT_2PI = float(np.sqrt(2.0 * np.pi))
+_TINY = float(np.finfo(float).tiny)
 
 
-def _phi(z):
-    """Standard normal density phi(z) = exp(-z^2 / 2) / sqrt(2 pi).
+def _validate_lba_params(s: ArrayLike, A: ArrayLike, b: ArrayLike) -> None:
+    """Validate strictly positive drift noise, starting-point bound, and threshold gap."""
+    s_arr = np.asarray(s, dtype=float)
+    A_arr = np.asarray(A, dtype=float)
+    b_arr = np.asarray(b, dtype=float)
+    if np.any(s_arr <= 0.0):
+        raise ValueError("Drift standard deviation `s` must be strictly positive.")
+    if np.any(A_arr <= 0.0):
+        raise ValueError("Starting-point upper bound `A` must be strictly positive.")
+    if np.any(b_arr <= A_arr):
+        raise ValueError("Threshold `b` must be strictly greater than `A`.")
 
-    Parameters
-    ----------
-    z : float or array, any shape
 
-    Returns
-    -------
-    phi : float or array, same shape as `z`
-    """
-    return np.exp(-0.5 * z * z) / _SQRT_2PI
+def _phi(z: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Standard normal density phi(z) = exp(-z^2 / 2) / sqrt(2 pi)."""
+    return np.asarray(np.exp(-0.5 * z * z) / _SQRT_2PI, dtype=float)
 
 
-def finishing_time_pdf_cdf(t, v, s, A, b):
+def finishing_time_pdf_cdf(
+    t: ArrayLike,
+    v: ArrayLike,
+    s: ArrayLike,
+    A: ArrayLike,
+    b: ArrayLike,
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """Density f(t; v) and distribution F(t; v) of ONE accumulator's finishing time T.
 
     Companion: Proposition 1, equations (1) and (2), Section 2.1. With
@@ -84,29 +101,55 @@ def finishing_time_pdf_cdf(t, v, s, A, b):
     F : array, broadcast shape of the inputs
         Distribution function F(t; v) = P(T <= t), equation (1). Clipped to [0, 1].
     """
-    ts = t * s
-    z_A = (b - A - t * v) / ts  # standardised distance from the highest start k = A
-    z_0 = (b - t * v) / ts  # standardised distance from the lowest start k = 0
-    Phi_A, Phi_0 = ndtr(z_A), ndtr(z_0)
+    _validate_lba_params(s, A, b)
+    t_arr = np.asarray(t, dtype=float)
+    v_arr = np.asarray(v, dtype=float)
+    s_arr = np.asarray(s, dtype=float)
+    A_arr = np.asarray(A, dtype=float)
+    b_arr = np.asarray(b, dtype=float)
+
+    ts = t_arr * s_arr
+    z_A = (b_arr - A_arr - t_arr * v_arr) / ts  # standardised distance from highest start k = A
+    z_0 = (b_arr - t_arr * v_arr) / ts  # standardised distance from lowest start k = 0
+    Phi_A = np.asarray(ndtr(z_A), dtype=float)
+    Phi_0 = np.asarray(ndtr(z_0), dtype=float)
     phi_A, phi_0 = _phi(z_A), _phi(z_0)
 
-    f = (v * (Phi_0 - Phi_A) + s * (phi_A - phi_0)) / A
-    F = 1.0 + ((b - A - t * v) * Phi_A - (b - t * v) * Phi_0 + ts * (phi_A - phi_0)) / A
+    f = (v_arr * (Phi_0 - Phi_A) + s_arr * (phi_A - phi_0)) / A_arr
+    F = (
+        1.0
+        + ((b_arr - A_arr - t_arr * v_arr) * Phi_A - (b_arr - t_arr * v_arr) * Phi_0 + ts * (phi_A - phi_0))
+        / A_arr
+    )
 
     # Rounding can push values marginally outside their valid range.
-    # therefore we use maximum and clip to avoid that
-    return np.maximum(f, 0.0), np.clip(F, 0.0, 1.0)
+    return np.asarray(np.maximum(f, 0.0), dtype=float), np.asarray(np.clip(F, 0.0, 1.0), dtype=float)
 
 
-def race_pdf(rt, v_win, v_lose, s, A, b, t0):
+def race_pdf(
+    rt: ArrayLike,
+    v_win: ArrayLike,
+    v_lose: ArrayLike,
+    s: ArrayLike,
+    A: ArrayLike,
+    b: ArrayLike,
+    t0: ArrayLike,
+) -> NDArray[np.float64]:
     """Race density g(r_t): the winner w answers at time r_t, given that somebody finishes.
 
     Companion: equation (4), Section 2.2. With t = r_t - t0,
         g(r_t) = f(t; v_w) [1 - F(t; v_l)] / (1 - Phi(-v_w/s) Phi(-v_l/s))   if t > 0,
         g(r_t) = 0                                                          otherwise.
-    The numerator says that the winner finishes at t while the loser is still
-    running. The denominator is P(min(T_w, T_l) < infinity): a trial on which
-    nobody ever finishes produces no answer, so it is never in the data.
+
+    Literature convention note
+    --------------------------
+    This uses untruncated normal drifts D ~ Normal(v, s^2) conditioned jointly on
+    min(T_w, T_l) < infinity, matching `rtdists::dLBA(..., posdrift=FALSE)`.
+    Dropping the denominator recovers the unnormalized form in Brown & Heathcote
+    (2008, Eq. 3). By contrast, per-accumulator zero-truncated normal LBA
+    (`rtdists` default `posdrift=TRUE`; Terry et al., 2015) divides each single
+    accumulator's f and F by Phi(v/s) and drops the joint denominator. When mean
+    drifts are negative, these variants are not algebraically equivalent.
 
     Parameters
     ----------
@@ -117,8 +160,7 @@ def race_pdf(rt, v_win, v_lose, s, A, b, t0):
     v_lose : float or array, broadcastable with `rt`
         Mean drift v_l of the other accumulator (the loser).
     s, A, b : float or array, broadcastable with `rt`
-        Drift standard deviation s, highest start A and threshold b, shared by
-        both accumulators.
+        Drift standard deviation s > 0, highest start A > 0, and threshold b > A.
     t0 : float or array, broadcastable with `rt`
         Time t0 not spent on deciding, in seconds.
 
@@ -127,22 +169,35 @@ def race_pdf(rt, v_win, v_lose, s, A, b, t0):
     g : array, broadcast shape of the inputs
         Density g(r_t) of equation (4), in 1/seconds. Zero where r_t <= t0.
     """
-    t = np.asarray(rt, dtype=float) - t0
-    possible = t > 0  # nobody can answer before t0
-    # t_safe: same shape as t, with every t <= 0 replaced by 1.0. The formulas of
-    # Proposition 1 hold only for t > 0 (and divide by zero at t = 0), so we give
-    # them any positive time there; those entries are set to 0 on the last line.
-    # We keep the full shape instead of selecting t[possible], which would flatten
-    # the array and break broadcasting with v_win, e.g. (1, 461) times x (n_cells, 1).
+    _validate_lba_params(s, A, b)
+    rt_arr = np.asarray(rt, dtype=float)
+    t0_arr = np.asarray(t0, dtype=float)
+    v_win_arr = np.asarray(v_win, dtype=float)
+    v_lose_arr = np.asarray(v_lose, dtype=float)
+    s_arr = np.asarray(s, dtype=float)
+
+    t = rt_arr - t0_arr
+    possible = t > 0.0  # nobody can answer before t0
+    # Replace t <= 0 with 1.0 to preserve broadcast shapes without dividing by zero.
     t_safe = np.where(possible, t, 1.0)
 
-    f_win, _ = finishing_time_pdf_cdf(t_safe, v_win, s, A, b)  # f(t; v_w)
-    _, F_lose = finishing_time_pdf_cdf(t_safe, v_lose, s, A, b)  # F(t; v_l)
-    p_somebody_finishes = 1.0 - ndtr(-v_win / s) * ndtr(-v_lose / s)
-    return np.where(possible, f_win * (1.0 - F_lose) / p_somebody_finishes, 0.0)
+    f_win, _ = finishing_time_pdf_cdf(t_safe, v_win_arr, s_arr, A, b)
+    _, F_lose = finishing_time_pdf_cdf(t_safe, v_lose_arr, s_arr, A, b)
+    p_fail_w = np.asarray(ndtr(-v_win_arr / s_arr), dtype=float)
+    p_fail_l = np.asarray(ndtr(-v_lose_arr / s_arr), dtype=float)
+    p_somebody_finishes = np.maximum(1.0 - p_fail_w * p_fail_l, _TINY)
+    return np.asarray(np.where(possible, f_win * (1.0 - F_lose) / p_somebody_finishes, 0.0), dtype=float)
 
 
-def simulate_race(v_first, v_second, s, A, b, t0, rng):
+def simulate_race(
+    v_first: ArrayLike,
+    v_second: ArrayLike,
+    s: float,
+    A: float,
+    b: ArrayLike,
+    t0: ArrayLike,
+    rng: np.random.Generator,
+) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
     """Draw random races between two accumulators, one race per trial.
 
     Companion: Section 2.2. For every trial we draw the starts K ~ Uniform(0, A)
@@ -159,9 +214,9 @@ def simulate_race(v_first, v_second, s, A, b, t0, rng):
     v_second : float or array, broadcastable to shape (n,)
         Mean drift of the second accumulator.
     s : float
-        Drift standard deviation s (one value for all trials).
+        Drift standard deviation s > 0 (one value for all trials).
     A : float
-        Highest starting point A (one value for all trials).
+        Highest starting point A > 0 (one value for all trials).
     b : float or array, broadcastable to shape (n,)
         Threshold b, b > A.
     t0 : float or array, broadcastable to shape (n,)
@@ -176,21 +231,23 @@ def simulate_race(v_first, v_second, s, A, b, t0, rng):
     first_won : array of bool, shape (n,)
         True where the first accumulator finished first.
     """
-    v_first, v_second, b, t0 = np.broadcast_arrays(
+    _validate_lba_params(s, A, b)
+    v_first_arr, v_second_arr, b_arr, t0_arr = np.broadcast_arrays(
         *(np.atleast_1d(np.asarray(x, dtype=float)) for x in (v_first, v_second, b, t0))
     )
-    n = v_first.size
-    rt, first_won = np.empty(n), np.empty(n, dtype=bool)
+    n = v_first_arr.size
+    rt = np.empty(n, dtype=float)
+    first_won = np.empty(n, dtype=bool)
     todo = np.arange(n)  # trials that still need a race somebody finishes
     while todo.size:
-        K = rng.uniform(0.0, A, size=(2, todo.size))  # starting points, shape (2, len(todo))
-        D = rng.normal(np.stack([v_first[todo], v_second[todo]]), s)  # drifts, same shape
+        K = rng.uniform(0.0, A, size=(2, todo.size))
+        D = rng.normal(np.stack([v_first_arr[todo], v_second_arr[todo]]), s)
         with np.errstate(divide="ignore"):
-            T = np.where(D > 0, (b[todo] - K) / D, np.inf)  # finishing times, same shape
-        fastest = T.min(axis=0)  # min(T_first, T_second), shape (len(todo),)
+            T = np.where(D > 0.0, (b_arr[todo] - K) / D, np.inf)
+        fastest = T.min(axis=0)
         finished = np.isfinite(fastest)
         done = todo[finished]
-        rt[done] = t0[done] + fastest[finished]
+        rt[done] = t0_arr[done] + fastest[finished]
         first_won[done] = T[0, finished] < T[1, finished]
         todo = todo[~finished]
     return rt, first_won

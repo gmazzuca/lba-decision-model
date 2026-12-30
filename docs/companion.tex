@@ -4,8 +4,16 @@
 \usepackage{lmodern,microtype}
 \usepackage{amsmath,amssymb,amsthm}
 \usepackage{booktabs,graphicx,xcolor,tikz}
+\usepackage[section]{placeins}
 \usepackage[font=small,labelfont=bf]{caption}
-\usepackage[colorlinks,linkcolor=blue,citecolor=green,urlcolor=red]{hyperref}
+\usepackage[
+  colorlinks,
+  linkcolor=blue,
+  citecolor=green,
+  urlcolor=red,
+  pdftitle={Modeling fast decisions as a race: A mathematical companion to the code},
+  pdfauthor={Guido Mazzuca}
+]{hyperref}
 \graphicspath{{../figures/}}
 
 \definecolor{light}{HTML}{F47230}
@@ -26,14 +34,17 @@
 \maketitle
 
 \noindent
-This document explains the mathematics behind the repository. It serves as a companion file to understand the ideas and the process behind the code. In Section \ref{sec:experiment}, we explain the experiment we want to model, in Section \ref{sec:model} we introduce the Linear Ballistic Accumulator (LBA) model, in Section~\ref{sec:fit} we explain the fitting process and in Section \ref{sec:score} how we evaluated it.
+This document explains the mathematics behind the repository.
+Section~\ref{sec:experiment} describes the experiment we model.
+Section~\ref{sec:model} introduces the Linear Ballistic Accumulator (LBA) model,
+Section~\ref{sec:fit} describes the fitting procedure, and Section~\ref{sec:score} explains how we evaluate the fits.
 Function names in \code{typewriter} refer to \code{src/lba/model.py}
 and \code{src/lba/fit.py}. The first version of this model, including a derivation of the
 response-time distributions, was the undergraduate research project of Haley Daniel.
 
 \section{The experiment}
 \label{sec:experiment}
-In \cite{RR98} Ratcliff and Rouder conducted the following experiment. They asked three people, all undergraduate students \cite[p.~350]{RR98}, to judge whether squares of black and white pixels were ``dark'' or ``light''. They also asked them to focus on two different aspects: speed vs.\ accuracy, i.e.\ they asked them to be as precise as possible or as fast as possible. The collected data has the following form. Each square $i$ has a brightness
+In \cite{RR98} Ratcliff and Rouder conducted the following experiment. They asked three people, all undergraduate students \cite[p.~350]{RR98}, to judge whether squares of black and white pixels were ``dark'' or ``light''. They also asked them to focus on two different aspects: speed vs.\ accuracy, i.e.\ they asked them to be as precise as possible or as fast as possible. The collected data have the following form. Each square $i$ has a brightness
 $x_i\in\{0,\dots,32\}$ (from black to white), an instruction (speed or accuracy), an answer, and a
 response time $r_{t,i}$ in seconds. After removing the trials flagged as outliers,
 $N=23{,}848$ trials remain, with $0.2\le r_{t,i}\le2.5$.
@@ -42,7 +53,7 @@ $N=23{,}848$ trials remain, with $0.2\le r_{t,i}\le2.5$.
 
 First, we want to model how a person decides whether a square is ``dark'' or ``light''. We
 imagine that two stimulus accumulators race inside their head, one for each answer, and that the first to
-reach a threshold decides (Figure~\ref{fig:race}). The goal of this section is to compute the probability density function (pdf) and the cumulative distribution for the response time of each person. We do this in four steps: first we consider only one accumulator and compute the probability density function of the time that it takes to reach the given threshold, we then introduce the race mechanism, the effect of the brightness of the square, and finally we model the occasional accidental answer.
+reach a threshold decides (Figure~\ref{fig:race}). The goal of this section is to compute the probability density function (pdf) and the cumulative distribution for the response time of each person. We do this in four steps. First, we consider a single accumulator and compute the density and distribution function of its finishing time. Next, we introduce the two-accumulator race, add the effect of stimulus brightness, and account for occasional lapses.
 
 \subsection{One accumulator}\label{sec:one}
 
@@ -169,9 +180,21 @@ somebody wins. The second case says that nobody can answer before $t_0$.
 We coded this in the function \code{race\_pdf}, which computes \eqref{eq:race}, with both
 $f$ and $F$ taken from Proposition~\ref{prop:single}.
 
+\begin{remark}[Untruncated vs.\ zero-truncated drift conventions]\label{rem:posdrift}
+Equation~\eqref{eq:race} uses untruncated normal drifts $D\sim\mathcal N(v,s^2)$ conditioned jointly
+on $\min(T_w,T_l)<\infty$, matching \code{rtdists} with \code{posdrift=FALSE}. Dropping the
+denominator $1-\Phi(-v_w/s)\Phi(-v_l/s)$ recovers the unnormalized density in Brown and
+Heathcote~\cite[Eq.~3]{BH08}. By contrast, the default truncated-normal LBA (\code{posdrift=TRUE}
+in \code{rtdists}; Terry et~al.~\cite{TMBWHB15}) conditions each accumulator independently on $D>0$,
+replacing $f(t;v)$ and $F(t;v)$ by $f(t;v)/\Phi(v/s)$ and $F(t;v)/\Phi(v/s)$ with no joint
+denominator. Because our \code{+~evidence} fit produces negative mean drifts under accuracy
+instructions ($v_{\text{black}}=-0.878$ for \code{kr} and $-0.179$ for \code{nh}), the untruncated
+and zero-truncated models are not algebraically equivalent and yield different parameter estimates.
+\end{remark}
+
 \subsection{Taking care of the intensity}\label{sec:stimulus}
 
-In the previous section, we assumed that the mean drifts $v_{\text{light}},v_{\text{dark}}$ were just two numbers. Now, we want to take into consideration the intensity of the visual stimuli: a nearly white
+So far we treated $v_{\text{light}}$ and $v_{\text{dark}}$ as constants. Now we let them depend on stimulus brightness: a nearly white
 square should push quickly toward ``light'', a nearly black one toward ``dark'', and a gray one should
 leave the race open. We therefore let the mean drift toward ``light'' grow with the brightness along a
 logistic (sigmoid) curve, and make the two mean drifts sum to one (\code{drift\_light}):
@@ -181,32 +204,52 @@ logistic (sigmoid) curve, and make the two mean drifts sum to one (\code{drift\_
 \end{equation}
 where $v_{\text{black}},v_{\text{white}},m,\lambda$ are all parameters that we need to fit to the data.
 
-\begin{remark}[Why $v_{\text{dark}}(x)+v_{\text{light}}(x)=1$]
-  We fix the sum to one because otherwise we would have an identifiability problem: multiplying
-$v_{\text{light}}$, $v_{\text{dark}}$, $s$, $A$ and $b$ by the same constant leaves every finishing time
-unchanged, so the data cannot determine the overall scale. This is the convention that Brown and
-Heathcote use for the LBA with two answers~\cite[p.~161]{BH08}. The diffusion model of Ratcliff and
-Rouder has the same problem, and they solve it by fixing the noise within a trial to
-$0.1$~\cite[p.~352]{RR98}.
+\begin{remark}[Scale fixing and cross-condition gauge equivalence]\label{rem:scale}
+Multiplying $v_{\text{light}}$, $v_{\text{dark}}$, $s$, $A$, and $b$ by the same positive constant
+leaves every finishing time $T=(b-K)/D$ unchanged, so one scale constraint is needed per independent
+scaling group~\cite[p.~161]{BH08}. The diffusion model of Ratcliff and Rouder faces the same
+identifiability issue and fixes within-trial noise to $0.1$~\cite[p.~352]{RR98}. In our
+\code{+~evidence} model, imposing $v_{\text{dark}}(x)+v_{\text{light}}(x)=1$ separately under speed
+and accuracy while freeing $s$, $A$, and $b-A$ imposes two condition-specific scale
+gauges~\cite{DBH09}. To recover the common fixed-$s$ convention of Donkin, Brown, and
+Heathcote~\cite{DBH09} and Rae et~al.~\cite{RHDAB14} (where $s_{\text{speed}}'=s_{\text{accuracy}}$),
+multiply the fitted speed parameters
+$(v_{\text{light}}^{\text{speed}}, v_{\text{dark}}^{\text{speed}}, s^{\text{speed}}, A^{\text{speed}}, b^{\text{speed}})$
+by $c = s_{\text{accuracy}}/s_{\text{speed}}$, leaving $m$, $\lambda$, $t_0$, and $\varepsilon$ unchanged.
+This exact rescaling leaves the likelihood invariant, turns the speed drift sum into
+$v_{\text{light}}'(x)+v_{\text{dark}}'(x)=c$ ($c=2.64$ for \code{jf}, $4.27$ for \code{kr}, and $2.34$
+for \code{nh}), and shows that the drift-to-noise span $(v_{\text{white}}-v_{\text{black}})/s$ is
+strictly gauge-invariant (shrinking from $3.09$ to $2.04$ for \code{jf}, $5.49$ to $2.66$ for \code{kr},
+and $4.11$ to $3.28$ for \code{nh}; see \code{results/parameters.csv}).
 \end{remark}
 
 \begin{remark}[Why the sigmoid]
   This is a \textbf{modeling choice}, not part of the standard LBA. A common
-alternative gives each brightness bin its own free drift. That version has 90 parameters instead of
-42, yields nearly the same curve, and predicts slightly worse (see \code{README.md}).
+alternative gives each brightness bin its own free drift. That 11-bin version (\code{free drifts})
+has 90 parameters instead of 42, yields nearly the same curve, and scores slightly worse on unseen
+sessions ($0.391$ versus $0.403$; see \code{results/model\_comparison.csv}).
 \end{remark}
 
 \subsection{Lapses}\label{sec:lapses}
 
-People sometimes get distracted or press a key by accident, and no race describes those answers. So we
-add a last ingredient: with a small probability $\varepsilon$, a trial is a lapse, that is, a random answer at
-a random time in the observed range. The final density of trial $i$ is (\code{trial\_density})
+Participants occasionally lose focus or press a key by accident, which no evidence race explains. We model such lapses as a small probability $\varepsilon$ of choosing a random answer at a uniform time in $[0.2, 2.5]$. The final density of trial $i$ is (\code{trial\_density})
 \begin{equation}\label{eq:mixture}
-  p_i=(1-\varepsilon)\,g(r_{t,i})+\varepsilon\cdot\frac{1}{2\,(2.5-0.2)}\,,
+  p_i=(1-\varepsilon)\,g(r_{t,i})+\varepsilon\cdot\frac{\mathbf{1}_{[0.2,2.5]}(r_{t,i})}{2\,(2.5-0.2)}\,,
 \end{equation}
 where again $\varepsilon$ is a parameter that we need to fit.
 Without lapses, \eqref{eq:race} would force $t_0$ below the single fastest response, so one
 accidental key press would fix a parameter for thousands of trials.
+
+\begin{remark}[Uniform contaminant mixture and response-time window]\label{rem:lapse}
+Adding a uniform contaminant component on $[0.2,2.5]$ follows Ratcliff and Tuerlinckx~\cite{RT02}.
+Because of the indicator $\mathbf{1}_{[0.2,2.5]}(r_{t,i})$, \eqref{eq:mixture} integrates to $1$ on
+$(0,\infty)$ across both responses. In \code{fit.py}, \eqref{eq:mixture} evaluates the untruncated
+race density $g(r_{t,i})$ on the $[0.2,2.5]$-filtered dataset (where untruncated $g$ places up to
+$7.26\%$ mass outside $[0.2,2.5]$ for \code{kr} under accuracy at $x=16$), whereas plotting
+(\code{plots.py}) and choice probabilities (\code{probability\_of\_light}) renormalize predicted
+densities over $[0.2,2.5]$. Conditioning the likelihood strictly on $[0.2,2.5]$ requires dividing
+$g(r_{t,i})$ by its total mass over $[0.2,2.5]$ across both answers.
+\end{remark}
 
 This completes the model. For any answer and any time, \eqref{eq:mixture} says how likely the model
 considers them, once its parameters are known.
@@ -252,7 +295,10 @@ values, and 1 when they share the same one.}
 The first five parameters may differ between the two instructions: $A$ and $b-A$ describe how cautious
 the person is, while $v_{\text{black}}$, $v_{\text{white}}$ and $s$ describe the evidence they use. The
 other four are the same under both instructions. This gives $5\cdot2+4=14$ numbers per person, and 42 for
-the three people.
+the three people. Note that freeing $A$ across instructions while sharing $t_0$ differs from standard
+speed-accuracy LBA parameterizations that fix $A$ and allow $t_0$ to vary by
+instruction~\cite{BH08,RHDAB14}, which interacts with the $t_0$ sensitivity discussed in
+\code{README.md}.
 
 Two quantities of Section~\ref{sec:model} are not in the table because they follow from the others.
 We fit $b-A$ instead of $b$, since keeping it positive guarantees $b>A$, and
@@ -267,7 +313,7 @@ of that person as independent, and maximize
   \hat\theta=\arg\max_\theta\,\ell(\theta).
 \end{equation}
 The floor only guards against $\log 0$. Here it is never active, since
-$p_i\ge\varepsilon/4.6$ and we impose $\varepsilon\ge10^{-4}$.
+$p_i\ge\varepsilon/4.6$ on $[0.2,2.5]$ and we impose $\varepsilon\ge10^{-4}$.
 
 There is no closed-form solution, so \code{fit} maximizes numerically:
 \begin{enumerate}\itemsep0pt
@@ -287,7 +333,10 @@ known parameters and verifies that the fit recovers the main ones.
 The model of this document is called \code{"+~evidence"} in \code{fit.py}. The list \code{MODELS} in the
 same file contains five more: four simpler versions (\code{"original"}, \code{"per person"},
 \code{"+~lapses"} and \code{"+~stimulus"}) and one with a free drift for each brightness bin
-(\code{"free drifts"}). We keep them in the code only for comparison, and \code{README.md} reports how all
+(\code{"free drifts"}). Models 1--3 model the hidden-source \code{correct} label with all parameters
+varying by instruction, whereas Models 4--5 switch to modeling the observed \code{light} response via
+brightness with shared $t_0$ and $\varepsilon$ (so Model~4 is not nested in Model~3 and has 33 rather
+than 36 parameters). We keep them in the code only for comparison, and \code{README.md} reports how all
 six perform, by the score of Section~\ref{sec:score} and by
 $\mathrm{BIC}=d\log N-2\,\ell(\hat\theta)$, where $d$ is the number of parameters. In this document we
 use only \code{"original"}, as a reference point for the score: it has a single set of parameters for
@@ -398,12 +447,14 @@ the training set. This is called \textbf{overfitting}, and it is the reason why 
 few parameters, so the danger is smaller, but the rule is the same: every score here comes from trials
 the model has not seen. The question is which trials to set aside.
 
-The common choice is to pick them at random. We tried it, and the score is higher. We still do
-not use it, and person \code{jf} shows why.
+The common choice is to pick held-out trials at random. We tested random 5-fold splits and obtained
+a higher score ($0.431$ versus $0.403$ for session-grouped folds; reproducible via
+\code{scripts/run\_analysis.py --figures --random-cv}). We still do not use random splits, and
+participant \code{jf} shows why.
 
-In the first recorded session, when asked to be accurate, \code{jf} typically took about 1.04 seconds
-to answer. In every later session it was between 0.54 and 0.74 seconds. Maybe \code{jf} was still
-getting used to the task. Whatever the reason, that session was different from the others.
+In the first recorded accuracy session, \code{jf}'s median response time was about $1.04$ seconds.
+In every later accuracy session, the median lay between $0.54$ and $0.74$ seconds. Maybe \code{jf}
+was still getting used to the task. Whatever the reason, that session was different from the others.
 
 Now suppose we set aside a random fifth of the trials. Most of that slow session stays in the data
 used for fitting, so the model already knows how slow \code{jf} was before it is tested on the rest of
@@ -421,29 +472,42 @@ only the question is easier.
 
 The model scores $0.403$ per trial on sessions it has not seen. Since only differences are meaningful, we
 need a reference: the original model of Section~\ref{sec:others} scores $0.047$. The difference is
-$0.356$, and $e^{0.356}\approx1.43$, so our model gives what actually happened about $43\%$ more density.
+$0.356$, and $e^{0.356}\approx1.43$, so our model gives what actually happened about $43\%$ higher
+probability density (geometric mean).
 
 Figure~\ref{fig:fit} compares the predictions with the data. The model follows both the answers and the
 typical response times as the brightness changes. It also shows where the model still fails: when
-accuracy is stressed, it underestimates the slowest answers to ambiguous squares.
+accuracy is stressed on ambiguous squares ($x\in\{15,16,17\}$), it underestimates the slowest answers
+(90th percentile of $1.34\text{ s}$ predicted versus $1.63\text{ s}$ observed).
 
 \begin{figure}[htbp]
 \centering
-\includegraphics[width=0.8\textwidth]{choices_and_times.png}
+\includegraphics[width=0.76\textwidth]{choices_and_times.png}
 \caption{Data and predictions across brightness. Purple: the model of this document. Gray: the original
 model, for reference.}
 \label{fig:fit}
 \end{figure}
 
-
+\FloatBarrier
 
 \begin{thebibliography}{9}\small
 \bibitem{BH08} S.~D.~Brown and A.~Heathcote. The simplest complete model of choice response time:
   Linear ballistic accumulation. \emph{Cognitive Psychology}, 57(3):153--178, 2008.
+\bibitem{DBH09} C.~Donkin, S.~D.~Brown, and A.~Heathcote. The overconstraint of response time models:
+  Rethinking the scaling problem. \emph{Psychonomic Bulletin \& Review}, 16(6):1129--1135, 2009.
 \bibitem{GR07} T.~Gneiting and A.~E.~Raftery. Strictly proper scoring rules, prediction, and
   estimation. \emph{Journal of the American Statistical Association}, 102(477):359--378, 2007.
+\bibitem{RHDAB14} B.~Rae, A.~Heathcote, C.~Donkin, L.~Averell, and S.~Brown. The hare and the
+  tortoise: Emphasizing speed can change the evidence used to make decisions. \emph{Journal of
+  Experimental Psychology: Learning, Memory, and Cognition}, 40(5):1226--1243, 2014.
 \bibitem{RR98} R.~Ratcliff and J.~N.~Rouder. Modeling response times for two-choice decisions.
   \emph{Psychological Science}, 9(5):347--356, 1998. Data from the R package
   \href{https://github.com/rtdists/rtdists}{rtdists}.
+\bibitem{RT02} R.~Ratcliff and F.~Tuerlinckx. Estimating parameters of the diffusion model:
+  Approaches to dealing with contaminant reaction times and parameter variability.
+  \emph{Psychonomic Bulletin \& Review}, 9(3):438--481, 2002.
+\bibitem{TMBWHB15} A.~Terry, A.~A.~J.~Marley, A.~Barnwal, E.-J.~Wagenmakers, A.~Heathcote, and
+  S.~D.~Brown. Generalising the drift rate distribution for linear ballistic accumulators.
+  \emph{Journal of Mathematical Psychology}, 68--69:49--58, 2015.
 \end{thebibliography}
 \end{document}

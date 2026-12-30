@@ -9,5 +9,9 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt
-      - run: pip install -e . --no-deps
+      - run: pip install ruff mypy pandas-stubs scipy-stubs
+      - run: pip install . --no-deps
+      - run: python -c "import lba; print(lba.__file__)"
+      - run: ruff check src tests scripts
+      - run: mypy src
       - run: pytest
